@@ -1228,16 +1228,13 @@ saveFilesInCacheFolder <- function(obj, fts, cachePath, cacheId,
         .requireNamespace(.qsFormat, stopOnFALSE = TRUE)
       funSave <- .fileExtsKnown()[["saveFun"]][.fileExtsKnown()[["extension"]] == formatToUse]
       funSave <- eval(parse(text = funSave))
-      fs <- funSave(obj,
-                      file = fts,
-                      nthreads = getOption("reproducible.nThreads", 1)
-      )
+      saveViaTemp(obj, fts, nthreads = getOption("reproducible.nThreads", 1), writer = funSave)
       # if (is(fs, "try-error")) browser()
       # fs <- file.size(fts)
     }
   } else {
     suppressWarningsSpecific(falseWarnings = "\\'package:stats\\' may not be available when loading",
-                             saveRDS(obj, file = fts)
+                             saveViaTemp(obj, fts, writer = saveRDS)
     )
   }
   fs <- sum(file.size(fts))

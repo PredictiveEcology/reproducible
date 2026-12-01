@@ -181,6 +181,9 @@ acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("repro
   ##   NULL   — contention; wait on the lock and retry
   ##   EMFILE — process near fd limit from other sources; gc + small sleep
   ##   EACCES — stale file owned by another user; remove and retry
+  ##   EDEADLK — "Resource deadlock avoided": GPFS sometimes reports it to a waiter in no
+  ##            cycle (the holder was waiting on another lock, no lock-order inversion);
+  ##            treated as contention
   ##   other  — unexpected; re-throw immediately
   ##
   ## Note: PredictiveEcology/filelock >= 1.0.3.9001 fixes a bug in the
@@ -190,6 +193,7 @@ acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("repro
   locked          <- NULL
   waiting         <- FALSE
   emfile_attempts <- 0L
+  deadlockSeen    <- FALSE
   started         <- Sys.time()
 
   repeat {
@@ -199,6 +203,16 @@ acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("repro
       filelock::lock(lock_path, timeout = if (waiting) 2500L else 0L),
       error = function(e) {
         msg <- conditionMessage(e)
+        if (grepl("Resource deadlock avoided", msg, fixed = TRUE)) {
+          if (!deadlockSeen) {
+            deadlockSeen <<- TRUE
+            messageCache("The file system reported a deadlock on ", lock_path,
+                         " (spurious on some network file systems); waiting...",
+                         verbose = verbose + 1)
+          }
+          Sys.sleep(runif(1L, 0.05, 0.2)) # the error returns at once; do not spin
+          return(NULL)
+        }
         if (!grepl("Cannot open lock file", msg, fixed = TRUE)) stop(e)
 
         if (grepl("Too many open files", msg, fixed = TRUE)) {

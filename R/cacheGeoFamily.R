@@ -519,15 +519,83 @@ isConnectionError <- function(e) {
   path <- .geoPendingPath(ledger)
   entries <- if (file.exists(path)) readRDS(path) else list()
   entries[[length(entries) + 1L]] <- list(rows = as.data.frame(rows), mode = mode)
-  .saveRDSAtomic(entries, path)
+  saveViaTemp(entries, path)
 }
 
-## saveRDS() to a hidden temporary name beside `path`, then rename it over `path`, so a
-## reader never sees a half-written file.
-.saveRDSAtomic <- function(object, path, ...) {
-  tmp <- tempfile(pattern = paste0(".", basename(path), "."), tmpdir = dirname(path))
-  saveRDS(object, tmp, ...)
-  file.rename(tmp, path)
+#' Save an object to a file so a reader never sees it half-written
+#'
+#' `saveViaTemp()` writes `x` to a hidden temporary file in the folder of `path`, with the same
+#' file extension, and then moves it over `path`. `path` therefore holds either the previous
+#' complete file or the new complete file, never a partial one, and is never removed while it is
+#' replaced. Another process reading `path` at the same time, and a hard link at `path`, are both
+#' safe. If the save fails, the temporary files are removed and `path` is left as it was.
+#'
+#' Files the save makes beside the temporary file that share its name before the extension
+#' (e.g. `.aux.xml`, or the `.shx`, `.dbf`, `.prj` and `.cpg` of a shapefile) are moved to the
+#' matching names beside `path`.
+#'
+#' With `writer = NULL` the save function comes from the extension of `path`, as for
+#' `prepInputs()` (`reproducible:::.fileExtsKnown()`): `rds` `saveRDS`, `qs2` `qs2::qs_save`,
+#' `tif`, `asc` and `grd` `terra::writeRaster`, `shp` and `gpkg` `sf::st_write` (an `sf` object)
+#' or `terra::writeVector` (a `SpatVector`), and `csv` `data.table::fwrite` (an object that is not
+#' spatial). Use `writer` for anything else.
+#'
+#' @param x The object to save.
+#' @param path Character (length 1). The file to create or replace.
+#' @param ... Passed to the save function, e.g. `datatype = "INT2U"` for a raster.
+#' @param writer `NULL` (the save function is chosen from the extension of `path`) or a function
+#'   `function(x, file, ...)` that saves `x` to `file`, such as `saveRDS` or
+#'   `function(x, file) writeLines(x, file)`.
+#'
+#' @return With `writer = NULL`, a `SpatRaster` or `SpatVector` re-opened from `path` (what the save
+#'   function returns points at the temporary file); otherwise `path`, invisibly.
+#' @export
+#' @examples
+#' f <- tempfile(fileext = ".rds")
+#' saveViaTemp(1:3, f)
+#' readRDS(f)
+#'
+#' ## a function of your own, for a format the extension does not decide
+#' saveViaTemp("some text", tempfile(fileext = ".txt"), writer = function(x, file) writeLines(x, file))
+saveViaTemp <- function(x, path, ..., writer = NULL) {
+  ext <- tools::file_ext(path)
+  fromTable <- is.null(writer)
+  if (fromTable) {
+    fe <- .fileExtsKnown()
+    saveFun <- fe$saveFun[fe$extension == tolower(ext)][1]
+    if (identical(tolower(ext), "csv") && !.isSF(x) && !.isSpat(x)) saveFun <- "data.table::fwrite"
+    ## the table names one vector writer per extension; the class of `x` decides which applies
+    if (saveFun %in% c("sf::st_write", "terra::writeVector") && !is.na(saveFun))
+      saveFun <- if (.isSF(x)) "sf::st_write" else "terra::writeVector"
+    if (is.na(saveFun) || !nzchar(saveFun))
+      stop("saveViaTemp() has no save function for the extension '", ext, "'; give `writer`")
+    writer <- eval(parse(text = saveFun))
+    if (saveFun %in% c("sf::st_write", "terra::writeVector")) # the layer is named for the file
+      writer <- local({w <- writer; function(x, file, ...) w(x, file, layer = tools::file_path_sans_ext(basename(path)), ...)})
+  }
+  tmp <- tempfile(pattern = paste0(".", basename(path), "."), tmpdir = dirname(path),
+                  fileext = if (nzchar(ext)) paste0(".", ext) else "")
+  stem <- if (nzchar(ext)) tools::file_path_sans_ext(basename(tmp)) else basename(tmp) # tempfile's random part is not an extension
+  mine <- function() { # tmp, and what the writer made beside it
+    fns <- list.files(dirname(tmp), pattern = paste0("^", .regexEscape(stem)), all.files = TRUE,
+                      full.names = TRUE)
+    fns[!dir.exists(fns)]
+  }
+  ok <- FALSE
+  on.exit(if (!ok) unlink(mine()), add = TRUE)
+  writer(x, tmp, ...)
+  fns <- mine()
+  if (!file.exists(tmp)) stop("the save function did not create ", path)
+  to <- file.path(dirname(path), paste0(if (nzchar(ext)) tools::file_path_sans_ext(basename(path)) else basename(path),
+                                        substring(basename(fns), nchar(stem) + 1L)))
+  for (i in order(basename(fns) == basename(tmp))) # the file itself last
+    if (!.renameOver(fns[i], to[i])) stop("could not place ", to[i])
+  ok <- TRUE
+  if (!fromTable) invisible(path) # a function of the caller's: it knows what it wrote
+  else if (.isSpatRaster(x)) terra::rast(path)
+  else if (.isSpatVector(x)) terra::vect(path)
+  else if (inherits(x, "Raster")) if (nlayers2(x) == 1L) raster::raster(path) else raster::brick(path)
+  else invisible(path)
 }
 
 .geoClearPending <- function(ledger) unlink(.geoPendingPath(ledger))

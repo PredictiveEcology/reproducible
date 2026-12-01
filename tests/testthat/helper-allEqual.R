@@ -64,6 +64,10 @@ skip_if_no_token <- function() {
   #   surfaces a transient connection failure with these messages, which the
   #   curl-style phrases above don't cover.
   "Failed to perform HTTP request", "cannot open the connection",
+  # HTTP 618 is GitHub's answer ("jwt:expired") when a release-asset download follows its signed
+  #   objects.githubusercontent.com redirect after that link has expired. The redirect is made
+  #   inside one request, so it is GitHub's, not a retry of ours reusing an old URL.
+  "HTTP 618",
   sep = "|"
 )
 

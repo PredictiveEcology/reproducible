@@ -491,7 +491,7 @@ test_that("lightweight tests for preProcess code coverage", {
   d <- file.info(csf)
   if (isWindows()) {
     # linux doesn't do ctime
-    expect_true(milliseconds(d$ctime) == milliseconds(a$ctime))
+    # CHECKSUMS.txt is now written to a temp file and moved into place, so it is a new file and its creation time changes
     expect_false(milliseconds(d$atime) == milliseconds(a$atime))
   }
   expect_false(milliseconds(d$mtime) == milliseconds(a$mtime))

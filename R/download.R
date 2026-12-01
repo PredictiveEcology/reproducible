@@ -1471,6 +1471,13 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
         httr2::req_options(
           connecttimeout = as.integer(getOption("reproducible.connecttimeout", 30L))[1]
         )
+      ## GitHub answers 618 ("jwt:expired") when the signed redirect of a release asset has expired;
+      ## a fresh request to the same url gets a new one. httr2's default retries only 429 and 503.
+      req <- req |> httr2::req_retry(
+        max_tries = 3L,
+        is_transient = function(resp) httr2::resp_status(resp) %in% c(429L, 503L, 618L),
+        backoff = function(i) i
+      )
       if (i == 1) # only try on first run through, in case this is the cause of failure; which it is on some sites
         req <- req |> httr2::req_user_agent(getOption("reproducible.useragent"))
       # Progress reporting. httr2::req_progress() draws a cli progress bar, which
@@ -2453,7 +2460,7 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
         if (needSave) {
           if (!file.exists(destFile)) {
             out2 <- .wrap(out, preDigest = preDigest)
-            saveRDS(out2, file = destFile)
+            saveViaTemp(out2, destFile, writer = saveRDS)
           }
         }
         downloadResults <- list(out = out, destFile = normPath(destFile), needChecksums = 2)
