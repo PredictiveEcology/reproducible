@@ -44,9 +44,12 @@ test_that("prepInputsCOG returns a windowed SpatRaster for the SCANFI tif", {
     prepInputsCOG(templateURL, cropTo = studyAreaBC())
   )
 
-  ## "NULL" is prepInputsCOG()'s answer when the remote COG cannot be read (it then lets the normal
-  ## download path run); with the network flaky that is not a failure of this code.
-  if (identical(result, "NULL")) skip("the remote COG could not be read (transient upstream error)")
+  ## prepInputsCOG() hides why it returns "NULL" (no message or warning), so a network failure
+  ## cannot be told from a regression by what it says. Ask GDAL directly: skip only when the COG
+  ## itself cannot be opened from here; if it opens and the function still gave "NULL", fail.
+  if (identical(result, "NULL") &&
+      is.null(tryCatch(terra::rast(paste0("/vsicurl/", templateURL)), error = function(e) NULL)))
+    skip("the remote COG cannot be opened from here (transient upstream error)")
   expect_true(.isSpatRaster(result))
   expect_gt(terra::ncell(result), 0L)
 })
@@ -60,9 +63,6 @@ test_that("prepInputs COG fast-path works with cropTo/maskTo (stays in native CR
                destinationPath = tmpdir)
   )
 
-  ## "NULL" is prepInputsCOG()'s answer when the remote COG cannot be read (it then lets the normal
-  ## download path run); with the network flaky that is not a failure of this code.
-  if (identical(result, "NULL")) skip("the remote COG could not be read (transient upstream error)")
   expect_true(.isSpatRaster(result))
   expect_gt(terra::ncell(result), 0L)
 })
