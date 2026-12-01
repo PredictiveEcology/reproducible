@@ -1228,7 +1228,7 @@ saveFilesInCacheFolder <- function(obj, fts, cachePath, cacheId,
         .requireNamespace(.qsFormat, stopOnFALSE = TRUE)
       funSave <- .fileExtsKnown()[["saveFun"]][.fileExtsKnown()[["extension"]] == formatToUse]
       funSave <- eval(parse(text = funSave))
-      fs <- saveAtomic(fts, function(tmp) funSave(obj,
+      fs <- saveViaTemp(fts, function(tmp) funSave(obj,
                       file = tmp,
                       nthreads = getOption("reproducible.nThreads", 1)
       ))
@@ -1237,7 +1237,7 @@ saveFilesInCacheFolder <- function(obj, fts, cachePath, cacheId,
     }
   } else {
     suppressWarningsSpecific(falseWarnings = "\\'package:stats\\' may not be available when loading",
-                             saveAtomic(fts, function(tmp) saveRDS(obj, file = tmp))
+                             saveViaTemp(fts, function(tmp) saveRDS(obj, file = tmp))
     )
   }
   fs <- sum(file.size(fts))

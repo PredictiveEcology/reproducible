@@ -78,7 +78,7 @@
     f <- file.path(d, sprintf("%d-%08d.rds", Sys.getpid(), .urlLogEnv$spoolCounter))
     if (!file.exists(f)) break
   }
-  try(saveAtomic(f, function(tmp) saveRDS(item, tmp, compress = FALSE)), silent = TRUE)
+  try(saveViaTemp(f, function(tmp) saveRDS(item, tmp, compress = FALSE)), silent = TRUE)
   invisible()
 }
 

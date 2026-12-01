@@ -330,16 +330,21 @@ setMethod(
 writeChecksumsTable <- function(out, checksumFile, dots) {
   out <- out[.orderDotsUnderscoreFirst(out$file), ] ## sort by filename alphabetically
 
-  do.call(write.table,
-    args = append(
-      list(
-        x = out, file = checksumFile, eol = "\n",
-        col.names = !isTRUE(dots$append),
-        row.names = FALSE
-      ),
-      dots
+  ## CHECKSUMS.txt is shared between jobs: written beside, then renamed over. `append` starts
+  ## the temporary file from the current one.
+  saveViaTemp(checksumFile, function(tmp) {
+    if (isTRUE(dots$append) && file.exists(checksumFile)) file.copy(checksumFile, tmp, overwrite = TRUE)
+    do.call(write.table,
+      args = append(
+        list(
+          x = out, file = tmp, eol = "\n",
+          col.names = !isTRUE(dots$append),
+          row.names = FALSE
+        ),
+        dots
+      )
     )
-  )
+  })
 }
 
 # Upsert a single (file, algorithm) row into a CHECKSUMS.txt file using a

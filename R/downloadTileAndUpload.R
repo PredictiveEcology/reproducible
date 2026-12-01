@@ -335,7 +335,7 @@ tile_raster_write_auto <- function(raster_path, out_dir, tileGrid, all_tile_name
         wrArgs <- list(tile, spec$path, overwrite = FALSE,
                        gdal = c("COMPRESS=LZW", "TILED=YES", "NUM_THREADS=1"))
         if (!is.null(datatype)) wrArgs$datatype <- datatype
-        saveAtomic(spec$path, function(tmp) do.call(terra::writeRaster, replace(wrArgs, 2L, list(tmp))))
+        saveViaTemp(spec$path, function(tmp) do.call(terra::writeRaster, replace(wrArgs, 2L, list(tmp))))
         return(paste("Saved:", spec$path))
       # }
     } else {
@@ -1092,7 +1092,7 @@ makeRemoteHashFile <- function(url, destinationPath, targetFile, remoteHash,
     # keyed line that is not etag or url.
     if (length(lines) && length(size) == 1L && isTRUE(size >= 0))
       lines <- c(lines, paste0("size:", format(size, scientific = FALSE)))
-    if (length(lines)) saveAtomic(remoteHashFile, function(tmp) writeLines(lines, tmp))
+    if (length(lines)) saveViaTemp(remoteHashFile, function(tmp) writeLines(lines, tmp))
   }
   return(remoteHashFile)
 }

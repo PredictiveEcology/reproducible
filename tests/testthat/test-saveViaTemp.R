@@ -1,8 +1,8 @@
-test_that("saveAtomic: a failed write leaves the previous file and no temporary files", {
+test_that("saveViaTemp: a failed write leaves the previous file and no temporary files", {
   d <- withr::local_tempdir()
   f <- file.path(d, "x.rds")
   saveRDS(1:3, f)
-  expect_error(saveAtomic(f, function(tmp) {
+  expect_error(saveViaTemp(f, function(tmp) {
     saveRDS(4:6, tmp)
     stop("died midway")
   }), "died midway")
@@ -10,11 +10,11 @@ test_that("saveAtomic: a failed write leaves the previous file and no temporary 
   expect_identical(list.files(d, all.files = TRUE, no.. = TRUE), "x.rds")
 })
 
-test_that("saveAtomic: the target is complete when the writer is done, and keeps its extension in the temp name", {
+test_that("saveViaTemp: the target is complete when the writer is done, and keeps its extension in the temp name", {
   d <- withr::local_tempdir()
   f <- file.path(d, "x.csv")
   seen <- NULL
-  saveAtomic(f, function(tmp) {
+  saveViaTemp(f, function(tmp) {
     seen <<- tmp
     expect_false(file.exists(f))
     expect_identical(tools::file_ext(tmp), "csv")
@@ -26,10 +26,10 @@ test_that("saveAtomic: the target is complete when the writer is done, and keeps
   expect_identical(readLines(f), c("a", "1"))
 })
 
-test_that("saveAtomic: sidecars written beside the temporary file are renamed with it", {
+test_that("saveViaTemp: sidecars written beside the temporary file are renamed with it", {
   d <- withr::local_tempdir()
   f <- file.path(d, "y.tif")
-  saveAtomic(f, function(tmp) {
+  saveViaTemp(f, function(tmp) {
     writeLines("a", tmp)
     writeLines("b", paste0(tmp, ".aux.xml"))
   })
@@ -37,11 +37,11 @@ test_that("saveAtomic: sidecars written beside the temporary file are renamed wi
   expect_identical(readLines(file.path(d, "y.tif.aux.xml")), "b")
 })
 
-test_that("saveAtomic: a file in a folder with regex characters in its name is placed", {
+test_that("saveViaTemp: a file in a folder with regex characters in its name is placed", {
   d <- file.path(withr::local_tempdir(), "a+b (1)")
   dir.create(d)
   f <- file.path(d, "z[1].rds")
-  saveAtomic(f, function(tmp) saveRDS(1, tmp))
+  saveViaTemp(f, function(tmp) saveRDS(1, tmp))
   expect_identical(readRDS(f), 1)
   expect_identical(list.files(d, all.files = TRUE, no.. = TRUE), "z[1].rds")
 })
@@ -97,4 +97,20 @@ test_that("writeTo: shapefile and gpkg round trips keep the file and layer names
   }
   expect_true(all(file.exists(file.path(d, c("pts.shx", "pts.dbf")))))
   expect_false(any(startsWith(list.files(d, all.files = TRUE, no.. = TRUE), ".")))
+})
+
+test_that("writeChecksumsTable: a failed write keeps the previous CHECKSUMS.txt and leaves no temporary files", {
+  d <- withr::local_tempdir()
+  csf <- file.path(d, "CHECKSUMS.txt")
+  good <- data.frame(file = "a.tif", checksum = "abc", filesize = 1, algorithm = "xxhash64")
+  writeChecksumsTable(good, csf, dots = list())
+  before <- readLines(csf)
+  bad <- data.frame(file = "b.tif", checksum = "def", filesize = 2, algorithm = "xxhash64")
+  expect_error(writeChecksumsTable(bad, csf, dots = list(nonexistentArg = 1)))
+  expect_identical(readLines(csf), before)
+  expect_identical(list.files(d, all.files = TRUE, no.. = TRUE), "CHECKSUMS.txt")
+  ## append starts from the current file
+  writeChecksumsTable(bad, csf, dots = list(append = TRUE))
+  expect_length(readLines(csf), length(before) + 1L)
+  expect_identical(list.files(d, all.files = TRUE, no.. = TRUE), "CHECKSUMS.txt")
 })
