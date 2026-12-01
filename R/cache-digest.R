@@ -444,7 +444,7 @@ CacheResultHashDir <- function(cachePath) {
   f <- file.path(d, resultHash)
   if (!file.exists(f)) {
     dir.create(d, showWarnings = FALSE, recursive = TRUE)
-    try(saveViaTemp(f, function(tmp) writeLines(cache_key, tmp)), silent = TRUE)
+    try(saveViaTemp(cache_key, f, writer = writeLines), silent = TRUE)
   }
   invisible()
 }

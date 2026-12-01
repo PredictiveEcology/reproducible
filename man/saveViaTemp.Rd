@@ -2,39 +2,48 @@
 % Please edit documentation in R/cacheGeoFamily.R
 \name{saveViaTemp}
 \alias{saveViaTemp}
-\title{Save a file so a reader never sees it half-written}
+\title{Save an object to a file so a reader never sees it half-written}
 \usage{
-saveViaTemp(path, writer)
+saveViaTemp(x, path, ..., writer = NULL)
 }
 \arguments{
+\item{x}{The object to save.}
+
 \item{path}{Character (length 1). The file to create or replace.}
 
-\item{writer}{A function of one argument, the temporary file path to write to. For
-example \code{function(f) saveRDS(x, f)}.}
+\item{...}{Passed to the save function, e.g. \code{datatype = "INT2U"} for a raster.}
+
+\item{writer}{\code{NULL} (the save function is chosen from the extension of \code{path}) or a function
+\verb{function(x, file, ...)} that saves \code{x} to \code{file}, such as \code{saveRDS} or
+\code{function(x, file) writeLines(x, file)}.}
 }
 \value{
-The value of \code{writer(tmp)}, invisibly. Anything that value refers to by file
-name (e.g. a \code{SpatRaster} from \code{terra::writeRaster}) points at the temporary name,
-so re-open \code{path} instead.
+With \code{writer = NULL}, a \code{SpatRaster} or \code{SpatVector} re-opened from \code{path} (what the save
+function returns points at the temporary file); otherwise \code{path}, invisibly.
 }
 \description{
-\code{saveViaTemp()} calls \code{writer(tmp)}, where \code{tmp} is a hidden file in the folder of \code{path}
-with the same file extension (so a writer such as GDAL can tell the format from the
-name), and then moves \code{tmp} over \code{path}. \code{path} therefore holds either the previous
-complete file or the new complete file, never a partial one. Another process reading
-\code{path} at the same time, and a hard link at \code{path}, are both safe.
+\code{saveViaTemp()} writes \code{x} to a hidden temporary file in the folder of \code{path}, with the same
+file extension, and then moves it over \code{path}. \code{path} therefore holds either the previous
+complete file or the new complete file, never a partial one, and is never removed while it is
+replaced. Another process reading \code{path} at the same time, and a hard link at \code{path}, are both
+safe. If the save fails, the temporary files are removed and \code{path} is left as it was.
 }
 \details{
-Files the writer makes beside \code{tmp} that share its name before the extension
-(e.g. \code{.aux.xml}, or the \code{.shx}, \code{.dbf}, \code{.prj} and \code{.cpg} of a shapefile) are moved to
-the matching names beside \code{path}. If \code{writer} fails, \code{tmp} and those files are removed,
-and \code{path} is left as it was.
+Files the save makes beside the temporary file that share its name before the extension
+(e.g. \code{.aux.xml}, or the \code{.shx}, \code{.dbf}, \code{.prj} and \code{.cpg} of a shapefile) are moved to the
+matching names beside \code{path}.
 
-Use it for any save a second process could read (\code{saveRDS}, \code{qs2::qs_save},
-\code{data.table::fwrite}, \code{terra::writeRaster}, \code{terra::writeVector}, \code{sf::st_write}).
+With \code{writer = NULL} the save function comes from the extension of \code{path}, as for
+\code{prepInputs()} (\code{reproducible:::.fileExtsKnown()}): \code{rds} \code{saveRDS}, \code{qs2} \code{qs2::qs_save},
+\code{tif}, \code{asc} and \code{grd} \code{terra::writeRaster}, \code{shp} and \code{gpkg} \code{sf::st_write} (an \code{sf} object)
+or \code{terra::writeVector} (a \code{SpatVector}), and \code{csv} \code{data.table::fwrite} (an object that is not
+spatial). Use \code{writer} for anything else.
 }
 \examples{
 f <- tempfile(fileext = ".rds")
-saveViaTemp(f, function(tmp) saveRDS(1:3, tmp))
+saveViaTemp(1:3, f)
 readRDS(f)
+
+## a function of your own, for a format the extension does not decide
+saveViaTemp("some text", tempfile(fileext = ".txt"), writer = function(x, file) writeLines(x, file))
 }

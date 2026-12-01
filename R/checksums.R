@@ -332,12 +332,12 @@ writeChecksumsTable <- function(out, checksumFile, dots) {
 
   ## CHECKSUMS.txt is shared between jobs: written beside, then renamed over. `append` starts
   ## the temporary file from the current one.
-  saveViaTemp(checksumFile, function(tmp) {
-    if (isTRUE(dots$append) && file.exists(checksumFile)) file.copy(checksumFile, tmp, overwrite = TRUE)
+  saveViaTemp(out, checksumFile, writer = function(x, file) {
+    if (isTRUE(dots$append) && file.exists(checksumFile)) file.copy(checksumFile, file, overwrite = TRUE)
     do.call(write.table,
       args = append(
         list(
-          x = out, file = tmp, eol = "\n",
+          x = x, file = file, eol = "\n",
           col.names = !isTRUE(dots$append),
           row.names = FALSE
         ),

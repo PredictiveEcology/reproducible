@@ -1235,35 +1235,21 @@ writeTo <- function(from, writeTo, overwrite = getOption("reproducible.overwrite
             ## A caller's `gdal` creation options are kept; NUM_THREADS=1 is added unless
             ## the caller sets NUM_THREADS.
             if (!any(grepl("^NUM_THREADS=", gdal))) gdal <- c(gdal, "NUM_THREADS=1")
-            wrArgs <- list(from, filename = writeTo, overwrite = FALSE,
-                           gdal = gdal)
+            wrArgs <- list(from, writeTo, overwrite = FALSE, gdal = gdal)
             if (!is.null(datatype)) wrArgs$datatype <- datatype
-            saveViaTemp(writeTo, function(tmp) do.call(terra::writeRaster, replace(wrArgs, 2L, list(tmp))))
-            ## the written SpatRaster points at the temporary name
-            from <- terra::rast(writeTo)
+            from <- do.call(saveViaTemp, wrArgs) # re-opened from the final file
             writeDone <- TRUE
           } else {
-            ## the layer name defaults to the file name, which is the temporary one
-            layer <- tools::file_path_sans_ext(basename(writeTo))
-            if (.isSF(from)) {
-              saveViaTemp(writeTo, function(tmp) sf::st_write(from, dsn = tmp, layer = layer))
-            } else {
-              saveViaTemp(writeTo, function(tmp) terra::writeVector(from, filename = tmp, layer = layer,
-                                                                   overwrite = FALSE))
-            }
+            saveViaTemp(from, writeTo) # the lookup picks the vector writer by class
             writeDone <- TRUE
           }
         } else if (isRaster) {
           nlyrsFrom <- nlayers2(from)
           if (nlyrsFrom == 1 || length(writeTo) == 1) {
-            saveViaTemp(writeTo, function(tmp) terra::writeRaster(from, filename = tmp, overwrite = FALSE,
-                                                                 datatype = datatype))
-            from <- terra::rast(writeTo)
+            from <- saveViaTemp(from, writeTo, datatype = datatype)
           } else {
             outs <- lapply(seq(nlyrsFrom), function(ind) {
-              saveViaTemp(writeTo[ind], function(tmp)
-                terra::writeRaster(from[[ind]], filename = tmp, overwrite = FALSE, datatype = datatype))
-              terra::rast(writeTo[ind])
+              saveViaTemp(from[[ind]], writeTo[ind], datatype = datatype)
             })
             from <- raster::stack(outs)
           }
@@ -1272,8 +1258,7 @@ writeTo <- function(from, writeTo, overwrite = getOption("reproducible.overwrite
           fe <- .fileExtsKnown()
           whType <- fe$extension %in% tools::file_ext(writeTo)
           if (any(whType)) {
-            saveFun <- eval(parse(text = fe$saveFun[whType]))
-            saveViaTemp(writeTo, function(tmp) saveFun(from, tmp))
+            saveViaTemp(from, writeTo)
           } else {
             messagePreProcess("... nothing written; object not a known object type to write.",
                               verbose = verbose

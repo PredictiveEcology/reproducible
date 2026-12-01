@@ -1184,7 +1184,7 @@ spawn_showCache_async <- function(
       sc
     }
     ## Write under a temporary name, then rename, so the parent never reads a partial file
-    SAVEVIATEMP(RF, function(tmp) saveRDS(res, tmp))
+    SAVEVIATEMP(res, RF)
     NULL
   }, list(
     cp = x,
