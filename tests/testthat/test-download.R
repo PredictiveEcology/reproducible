@@ -42,3 +42,12 @@ test_that("prepInputs reads Google Drive spreadsheets", {
   ))
   expect_true(is(userDist, "data.table"))
 })
+
+test_that("dlGeneric retries a 618 (GitHub's expired signed redirect) from the original url", {
+  skip_if_not_installed("httr2")
+  testInit()
+  srv <- startTestHttpServer(as.raw(1:200), expiredFirst = 1L)
+  on.exit(srv$stop(), add = TRUE)
+  res <- suppressMessages(dlGeneric(srv$url, tempdir2(rndstr(1, 6))))
+  expect_identical(readBin(res$destFile, "raw", 300L), as.raw(1:200))
+})
