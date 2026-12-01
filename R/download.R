@@ -2453,7 +2453,7 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
         if (needSave) {
           if (!file.exists(destFile)) {
             out2 <- .wrap(out, preDigest = preDigest)
-            saveRDS(out2, file = destFile)
+            saveAtomic(destFile, function(tmp) saveRDS(out2, file = tmp))
           }
         }
         downloadResults <- list(out = out, destFile = normPath(destFile), needChecksums = 2)

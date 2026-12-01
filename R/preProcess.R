@@ -2089,6 +2089,79 @@ linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
   isTRUE(suppressWarnings(file.rename(from, to)))
 }
 
+#' Save a file so a reader never sees it half-written
+#'
+#' `saveAtomic()` calls `writer(tmp)`, where `tmp` is a hidden file in the folder of `path`
+#' with the same file extension (so a writer such as GDAL can tell the format from the
+#' name), and then renames `tmp` over `path`. `path` therefore holds either the previous
+#' complete file or the new complete file, never a partial one, and is never missing while
+#' it is replaced (on file systems where a rename replaces an existing file). Another
+#' process reading `path` at the same time, and a hard link at `path`, are both safe.
+#'
+#' Files the writer makes beside `tmp` that share its name before the extension
+#' (e.g. `.tif.aux.xml`, or the `.shx`, `.dbf`, `.prj` and `.cpg` of a shapefile) are renamed to
+#' the matching names beside `path`. If `writer` fails, `tmp` and those files are removed,
+#' and `path` is left as it was.
+#'
+#' Use it for any save a second process could read (`saveRDS`, `qs2::qs_save`,
+#' `data.table::fwrite`, `terra::writeRaster`, `terra::writeVector`, `sf::st_write`).
+#'
+#' @param path Character (length 1). The file to create or replace.
+#' @param writer A function of one argument, the temporary file path to write to. For
+#'   example `function(f) saveRDS(x, f)`.
+#'
+#' @return The value of `writer(tmp)`, invisibly. Anything that value refers to by file
+#'   name (e.g. a `SpatRaster` from `terra::writeRaster`) points at the temporary name, so
+#'   re-open `path` instead.
+#' @export
+#' @examples
+#' f <- tempfile(fileext = ".rds")
+#' saveAtomic(f, function(tmp) saveRDS(1:3, tmp))
+#' readRDS(f)
+saveAtomic <- function(path, writer) {
+  tmp <- .atomicTmp(path)
+  ok <- FALSE
+  on.exit(if (!ok) .atomicClean(tmp), add = TRUE)
+  out <- writer(tmp)
+  .atomicPlace(tmp, path)
+  ok <- TRUE
+  invisible(out)
+}
+
+## A hidden name in `path`'s folder, with `path`'s extension, so the rename never crosses a file
+## system. The pid and the random part keep concurrent writers apart.
+.atomicTmp <- function(path) {
+  ext <- tools::file_ext(path)
+  tempfile(pattern = paste0(".", Sys.getpid(), "-", tools::file_path_sans_ext(basename(path)), "-"),
+           tmpdir = dirname(path), fileext = if (nzchar(ext)) paste0(".", ext) else "")
+}
+
+## `tmp` and whatever the writer made beside it under the same stem (sidecars).
+.atomicFiles <- function(tmp) {
+  stem <- tools::file_path_sans_ext(basename(tmp))
+  fns <- list.files(dirname(tmp), pattern = paste0("^", gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", stem)),
+                    all.files = TRUE, full.names = TRUE)
+  fns[!dir.exists(fns)]
+}
+
+.atomicClean <- function(tmp) unlink(c(tmp, .atomicFiles(tmp)), recursive = TRUE, force = TRUE)
+
+## Rename `tmp`, and the sidecars beside it, over `path` and the matching names.
+.atomicPlace <- function(tmp, path) {
+  fns <- .atomicFiles(tmp)
+  if (!file.exists(tmp)) stop("the writer did not create ", path)
+  stem <- tools::file_path_sans_ext(basename(tmp))
+  to <- file.path(dirname(path), paste0(tools::file_path_sans_ext(basename(path)),
+                                        substring(basename(fns), nchar(stem) + 1L)))
+  to[fns == tmp] <- path
+  placed <- vapply(seq_along(fns), function(i) .renameOver(fns[i], to[i]), logical(1))
+  if (!all(placed)) {
+    .atomicClean(tmp)
+    stop("could not place ", paste(to[!placed], collapse = ", "))
+  }
+  invisible(path)
+}
+
 #' @keywords internal
 .tryExtractFromArchive <- function(archive,
                                    neededFiles,

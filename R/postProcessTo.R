@@ -1215,7 +1215,9 @@ writeTo <- function(from, writeTo, overwrite = getOption("reproducible.overwrite
           if (isFALSE(overwrite)) {
             stop(writeTo, " already exists and `overwrite = FALSE`; please set `overwrite = TRUE` and run again.")
           }
-          unlink(writeTo, force = TRUE, recursive = TRUE)
+          ## no unlink: each write below is renamed over the file, so it is never missing
+          ## and never partly written
+          if (any(dir.exists(writeTo))) unlink(writeTo[dir.exists(writeTo)], force = TRUE, recursive = TRUE)
         }
         if (isSpatRaster || .isVector(from)) {
           ## trying to prevent write failure and subsequent overwrite error with terra::writeRaster
@@ -1226,46 +1228,42 @@ writeTo <- function(from, writeTo, overwrite = getOption("reproducible.overwrite
           #   unlink(writeTo, force = TRUE, recursive = TRUE)
           # }
           if (isSpatRaster) {
-            ## if the file still exists it's probably already "loaded"
-            ## and `terra` can't overwrite it even if `overwrite = TRUE`
-            ## this can happen when multiple modules touch the same object
-            if (!any(file.exists(writeTo))) {
-              ## NUM_THREADS=1: a default write allocates a GDAL thread pool sized
-              ## to the core count that is never released, which makes any later
-              ## fork() (e.g. tiling) deadlock. `datatype = NULL` together with
-              ## `gdal =` throws Rcpp::not_compatible in terra, so drop the NULL.
-              ## A caller's `gdal` creation options are kept; NUM_THREADS=1 is added unless
-              ## the caller sets NUM_THREADS.
-              if (!any(grepl("^NUM_THREADS=", gdal))) gdal <- c(gdal, "NUM_THREADS=1")
-              wrArgs <- list(from, filename = writeTo, overwrite = FALSE,
-                             gdal = gdal)
-              if (!is.null(datatype)) wrArgs$datatype <- datatype
-              from <- do.call(terra::writeRaster, wrArgs)
-              writeDone <- TRUE
-            } else {
-              stop("File can't be unlinked for overwrite.")
-            }
+            ## NUM_THREADS=1: a default write allocates a GDAL thread pool sized
+            ## to the core count that is never released, which makes any later
+            ## fork() (e.g. tiling) deadlock. `datatype = NULL` together with
+            ## `gdal =` throws Rcpp::not_compatible in terra, so drop the NULL.
+            ## A caller's `gdal` creation options are kept; NUM_THREADS=1 is added unless
+            ## the caller sets NUM_THREADS.
+            if (!any(grepl("^NUM_THREADS=", gdal))) gdal <- c(gdal, "NUM_THREADS=1")
+            wrArgs <- list(from, filename = writeTo, overwrite = FALSE,
+                           gdal = gdal)
+            if (!is.null(datatype)) wrArgs$datatype <- datatype
+            saveAtomic(writeTo, function(tmp) do.call(terra::writeRaster, replace(wrArgs, 2L, list(tmp))))
+            ## the written SpatRaster points at the temporary name
+            from <- terra::rast(writeTo)
+            writeDone <- TRUE
           } else {
+            ## the layer name defaults to the file name, which is the temporary one
+            layer <- tools::file_path_sans_ext(basename(writeTo))
             if (.isSF(from)) {
-              written <- sf::st_write(from, dsn = writeTo)
+              saveAtomic(writeTo, function(tmp) sf::st_write(from, dsn = tmp, layer = layer))
             } else {
-              written <- terra::writeVector(from, filename = writeTo, overwrite = FALSE)
+              saveAtomic(writeTo, function(tmp) terra::writeVector(from, filename = tmp, layer = layer,
+                                                                   overwrite = FALSE))
             }
             writeDone <- TRUE
           }
         } else if (isRaster) {
           nlyrsFrom <- nlayers2(from)
           if (nlyrsFrom == 1 || length(writeTo) == 1) {
-            from <- terra::writeRaster(from,
-                                       filename = writeTo, overwrite = overwrite,
-                                       datatype = datatype
-            )
+            saveAtomic(writeTo, function(tmp) terra::writeRaster(from, filename = tmp, overwrite = FALSE,
+                                                                 datatype = datatype))
+            from <- terra::rast(writeTo)
           } else {
             outs <- lapply(seq(nlyrsFrom), function(ind) {
-              out <- terra::writeRaster(from[[ind]],
-                                        filename = writeTo[ind], overwrite = overwrite,
-                                        datatype = datatype
-              )
+              saveAtomic(writeTo[ind], function(tmp)
+                terra::writeRaster(from[[ind]], filename = tmp, overwrite = FALSE, datatype = datatype))
+              terra::rast(writeTo[ind])
             })
             from <- raster::stack(outs)
           }
@@ -1274,7 +1272,8 @@ writeTo <- function(from, writeTo, overwrite = getOption("reproducible.overwrite
           fe <- .fileExtsKnown()
           whType <- fe$extension %in% tools::file_ext(writeTo)
           if (any(whType)) {
-            eval(parse(text = fe$saveFun[whType]))(from, writeTo)
+            saveFun <- eval(parse(text = fe$saveFun[whType]))
+            saveAtomic(writeTo, function(tmp) saveFun(from, tmp))
           } else {
             messagePreProcess("... nothing written; object not a known object type to write.",
                               verbose = verbose

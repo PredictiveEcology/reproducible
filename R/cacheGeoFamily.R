@@ -519,15 +519,7 @@ isConnectionError <- function(e) {
   path <- .geoPendingPath(ledger)
   entries <- if (file.exists(path)) readRDS(path) else list()
   entries[[length(entries) + 1L]] <- list(rows = as.data.frame(rows), mode = mode)
-  .saveRDSAtomic(entries, path)
-}
-
-## saveRDS() to a hidden temporary name beside `path`, then rename it over `path`, so a
-## reader never sees a half-written file.
-.saveRDSAtomic <- function(object, path, ...) {
-  tmp <- tempfile(pattern = paste0(".", basename(path), "."), tmpdir = dirname(path))
-  saveRDS(object, tmp, ...)
-  file.rename(tmp, path)
+  saveAtomic(path, function(f) saveRDS(entries, f))
 }
 
 .geoClearPending <- function(ledger) unlink(.geoPendingPath(ledger))
@@ -670,11 +662,8 @@ isConnectionError <- function(e) {
 .geoDriveDownload <- function(id, path, url) {
   logUrlAccess(url, fn = "CacheGeo", targetFile = basename(path), destinationPath = dirname(path))
   dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
-  tmp <- tempfile(pattern = paste0(".", basename(path), "."), tmpdir = dirname(path))
-  on.exit(unlink(tmp))
-  .gdriveRetry(googledrive::with_drive_quiet(
-    googledrive::drive_download(googledrive::as_id(id), path = tmp, overwrite = TRUE)))
-  if (!file.rename(tmp, path)) stop("Could not replace ", path)
+  saveAtomic(path, function(tmp) .gdriveRetry(googledrive::with_drive_quiet(
+    googledrive::drive_download(googledrive::as_id(id), path = tmp, overwrite = TRUE))))
   invisible(path)
 }
 
@@ -776,9 +765,10 @@ isConnectionError <- function(e) {
 ## Save to a temporary name and rename over the file, unless the content is what is already there.
 ## Returns the md5 of the file.
 .geoSave <- function(rows, path, currentMd5) {
-  tmp <- tempfile(pattern = paste0(".", basename(path), "."), tmpdir = dirname(path))
+  tmp <- .atomicTmp(path)
+  on.exit(.atomicClean(tmp))
   saveRDS(as.data.frame(rows), tmp)
   md5 <- digest::digest(file = tmp)
-  if (identical(md5, currentMd5)) unlink(tmp) else file.rename(tmp, path)
+  if (!identical(md5, currentMd5)) .atomicPlace(tmp, path)
   md5
 }

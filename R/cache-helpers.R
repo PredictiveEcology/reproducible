@@ -480,12 +480,10 @@ nextNumericName <- function(string) {
 ## reading `to` never sees it half-written, and a hard link at `to` is replaced, not written through.
 .copyViaTemp <- function(from, to) {
   checkPath(dirname(to), create = TRUE)
-  tmp <- tempfile(pattern = paste0(".", basename(to), "."), tmpdir = dirname(to))
-  on.exit(unlink(tmp))
-  if (!isTRUE(file.copy(from, tmp, recursive = FALSE, copy.date = TRUE))) {
-    stop("could not copy ", from, " to ", to)
-  }
-  if (!.renameOver(tmp, to)) stop("could not place ", to)
+  saveAtomic(to, function(tmp) {
+    if (!isTRUE(file.copy(from, tmp, recursive = FALSE, copy.date = TRUE)))
+      stop("could not copy ", from, " to ", to)
+  })
   invisible(to)
 }
 

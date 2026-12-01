@@ -1184,14 +1184,14 @@ spawn_showCache_async <- function(
       sc
     }
     ## Write under a temporary name, then rename, so the parent never reads a partial file
-    saveRDS(res, paste0(RF, ".part"))
-    file.rename(paste0(RF, ".part"), RF)
+    SAVEATOMIC(RF, function(tmp) saveRDS(res, tmp))
     NULL
   }, list(
     cp = x,
     RF = resultFile,
     SHOWCACHE = showCache_fun,
-    MEMOISEENV = memoiseEnv_fun
+    MEMOISEENV = memoiseEnv_fun,
+    SAVEATOMIC = get("saveAtomic", envir = ns)
   ))
 
   ## Detached: the child exits as soon as it has written resultFile (see above)
