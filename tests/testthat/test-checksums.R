@@ -88,3 +88,17 @@ test_that("Checksums read and written correctly", {
   expect_equal(nrow(doCS), NROW(dir(tmpdir, pattern = "[.]R$")))
 
 })
+
+test_that("verbose = 0 silences the 'Appending checksums' message of a download", {
+  testInit()
+  src <- file.path(tmpdir, "src"); dest <- file.path(tmpdir, "dest")
+  dir.create(src); dir.create(dest)
+  for (f in c("t1.zip", "t2.zip")) writeBin(as.raw(1:50), file.path(src, f))
+  fileUrl <- function(p) { p <- gsub("\\\\", "/", normPath(p)); paste0("file://", ifelse(startsWith(p, "/"), "", "/"), p) }
+  pp <- function(f) preProcess(url = fileUrl(file.path(src, f)), targetFile = f, archive = NA,
+                               destinationPath = dest, verbose = 0)
+  pp("t1.zip")
+  ## the second download appends to the CHECKSUMS.txt the first one wrote
+  expect_false(any(grepl("Appending checksums", capture_messages(pp("t2.zip")))))
+  expect_true(all(c("t1.zip", "t2.zip") %in% basename(Checksums(dest)$expectedFile)))
+})
