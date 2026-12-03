@@ -97,6 +97,15 @@
 #'     via [messagePreProcess()] (which the calling app can timestamp). In a
 #'     dynamic terminal the native in-place bar is used and this has no effect.
 #'   }
+#'   \item{`download.resumeTries`}{
+#'     Default: `5L`. When a single-stream download ends before the server's
+#'     `Content-Length` (the connection dropped part-way through the body) and the
+#'     server advertises `Accept-Ranges: bytes`, [dlGeneric()] asks for the rest
+#'     with `Range: bytes=<bytes received>-`, one connection at a time, and appends
+#'     it to the partial file. This is the maximum number of such requests per
+#'     download. A server that answers `200` instead of `206 Partial Content` is
+#'     not appended to; the download then fails as before. `0` turns resuming off.
+#'   }
 #'   \item{`drv`}{
 #'     Default: `NULL`, i.e., `RSQLite::SQLite()` when `useDBI` is `TRUE`. Sets the driver for the
 #'     backend database system. Only tested with `RSQLite::SQLite()` and `RPostgres::Postgres()`.
@@ -639,6 +648,7 @@ reproducibleOptions <- function() {
     reproducible.connecttimeout = 30L,              # seconds; single-stream connect/handshake cap (NOT the overall download timeout)
     reproducible.conn = NULL,
     reproducible.destinationPath = NULL,
+    reproducible.download.resumeTries = 5L,         # ranged requests to finish a single-stream download cut short
     reproducible.downloadProgressInterval = 2,      # seconds between streamed-download progress lines (non-dynamic sessions)
     reproducible.drv = NULL, # RSQLite::SQLite(),
     reproducible.dryRun = FALSE,
