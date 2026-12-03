@@ -22,16 +22,16 @@ With \code{writer = NULL}, a \code{SpatRaster} or \code{SpatVector} re-opened fr
 function returns points at the temporary file); otherwise \code{path}, invisibly.
 }
 \description{
-\code{saveViaTemp()} writes \code{x} to a hidden temporary file in the folder of \code{path}, with the same
-file extension, and then moves it over \code{path}. \code{path} therefore holds either the previous
+\code{saveViaTemp()} writes \code{x} to a temporary file in a hidden folder of its own beside \code{path}, under
+the file name of \code{path}, and then moves it over \code{path}. \code{path} therefore holds either the previous
 complete file or the new complete file, never a partial one, and is never removed while it is
 replaced. Another process reading \code{path} at the same time, and a hard link at \code{path}, are both
 safe. If the save fails, the temporary files are removed and \code{path} is left as it was.
 }
 \details{
-Files the save makes beside the temporary file that share its name before the extension
-(e.g. \code{.aux.xml}, or the \code{.shx}, \code{.dbf}, \code{.prj} and \code{.cpg} of a shapefile) are moved to the
-matching names beside \code{path}.
+Files the save makes beside the temporary file (e.g. \code{.aux.xml}, or the \code{.shx}, \code{.dbf}, \code{.prj}
+and \code{.cpg} of a shapefile) are moved beside \code{path} under the same names. The folder of \code{path}
+itself is never listed, so a save costs the same in a folder of millions of files.
 
 With \code{writer = NULL} the save function comes from the extension of \code{path}, as for
 \code{prepInputs()} (\code{reproducible:::.fileExtsKnown()}): \code{rds} \code{saveRDS}, \code{qs2} \code{qs2::qs_save},

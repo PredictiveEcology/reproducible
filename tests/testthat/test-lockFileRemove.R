@@ -10,6 +10,25 @@ test_that("Cache() leaves no lock files behind when filelock can remove them", {
   expect_length(dir(CacheStorageDir(tmpCache), pattern = "\\.lock$"), 0L)
 })
 
+## A hit held the entry's lock until Cache() returned, so the tag rewrites that follow the load
+## (accessed time, url records) kept every other reader of the entry waiting.
+test_that("a Cache() hit frees the entry's lock before it records urls", {
+  skip_if_not(.filelockCanRemove(), "this filelock's unlock() has no `remove`")
+  skip_on_os("windows") # filelock keeps the file there
+  testInit(opts = list(reproducible.useMemoise = FALSE, reproducible.useDBI = FALSE))
+  lockHeld <- NULL
+  record <- .maybeRecordUrlForCache
+  testthat::local_mocked_bindings(.maybeRecordUrlForCache = function(callList, keyFull, cachePaths, ..., isHit) {
+    lockHeld <<- c(lockHeld, setNames(file.exists(file.path(
+      CacheStorageDir(cachePaths[[1]]), paste0(keyFull$key, suffixLockFile()))), isHit))
+    record(callList, keyFull, cachePaths, ..., isHit = isHit)
+  })
+  a <- Cache(rnorm, 3, cachePath = tmpCache)
+  b <- Cache(rnorm, 3, cachePath = tmpCache)
+  expect_identical(c(a), c(b))
+  expect_identical(lockHeld, c("FALSE" = TRUE, "TRUE" = FALSE)) # held while computing; free after a hit's load
+})
+
 test_that("reproducible.lockFileRemove = FALSE keeps the lock files", {
   testInit(opts = list(reproducible.useMemoise = FALSE, reproducible.useDBI = FALSE,
                        reproducible.lockFileRemove = FALSE))

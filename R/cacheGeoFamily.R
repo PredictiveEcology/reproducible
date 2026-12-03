@@ -524,15 +524,15 @@ isConnectionError <- function(e) {
 
 #' Save an object to a file so a reader never sees it half-written
 #'
-#' `saveViaTemp()` writes `x` to a hidden temporary file in the folder of `path`, with the same
-#' file extension, and then moves it over `path`. `path` therefore holds either the previous
+#' `saveViaTemp()` writes `x` to a temporary file in a hidden folder of its own beside `path`, under
+#' the file name of `path`, and then moves it over `path`. `path` therefore holds either the previous
 #' complete file or the new complete file, never a partial one, and is never removed while it is
 #' replaced. Another process reading `path` at the same time, and a hard link at `path`, are both
 #' safe. If the save fails, the temporary files are removed and `path` is left as it was.
 #'
-#' Files the save makes beside the temporary file that share its name before the extension
-#' (e.g. `.aux.xml`, or the `.shx`, `.dbf`, `.prj` and `.cpg` of a shapefile) are moved to the
-#' matching names beside `path`.
+#' Files the save makes beside the temporary file (e.g. `.aux.xml`, or the `.shx`, `.dbf`, `.prj`
+#' and `.cpg` of a shapefile) are moved beside `path` under the same names. The folder of `path`
+#' itself is never listed, so a save costs the same in a folder of millions of files.
 #'
 #' With `writer = NULL` the save function comes from the extension of `path`, as for
 #' `prepInputs()` (`reproducible:::.fileExtsKnown()`): `rds` `saveRDS`, `qs2` `qs2::qs_save`,
@@ -573,24 +573,20 @@ saveViaTemp <- function(x, path, ..., writer = NULL) {
     if (saveFun %in% c("sf::st_write", "terra::writeVector")) # the layer is named for the file
       writer <- local({w <- writer; function(x, file, ...) w(x, file, layer = tools::file_path_sans_ext(basename(path)), ...)})
   }
-  tmp <- tempfile(pattern = paste0(".", basename(path), "."), tmpdir = dirname(path),
-                  fileext = if (nzchar(ext)) paste0(".", ext) else "")
-  stem <- if (nzchar(ext)) tools::file_path_sans_ext(basename(tmp)) else basename(tmp) # tempfile's random part is not an extension
-  mine <- function() { # tmp, and what the writer made beside it
-    fns <- list.files(dirname(tmp), pattern = paste0("^", .regexEscape(stem)), all.files = TRUE,
-                      full.names = TRUE)
-    fns[!dir.exists(fns)]
-  }
-  ok <- FALSE
-  on.exit(if (!ok) unlink(mine()), add = TRUE)
+  ## The temporary file is alone in a hidden folder beside `path`, under the name of `path`. What
+  ## the writer made is then found by listing that folder, never the folder of `path`: listing a
+  ## cache folder of millions of files took 20 s on a network file system, for every save.
+  tmpDir <- tempfile(pattern = paste0(".", basename(path), "."), tmpdir = dirname(path))
+  if (!dir.create(tmpDir)) stop("could not create a temporary folder beside ", path)
+  on.exit(unlink(tmpDir, recursive = TRUE), add = TRUE)
+  tmp <- file.path(tmpDir, basename(path))
   writer(x, tmp, ...)
-  fns <- mine()
   if (!file.exists(tmp)) stop("the save function did not create ", path)
-  to <- file.path(dirname(path), paste0(if (nzchar(ext)) tools::file_path_sans_ext(basename(path)) else basename(path),
-                                        substring(basename(fns), nchar(stem) + 1L)))
+  fns <- list.files(tmpDir, all.files = TRUE, full.names = TRUE, no.. = TRUE)
+  fns <- fns[!dir.exists(fns)]
+  to <- file.path(dirname(path), basename(fns))
   for (i in order(basename(fns) == basename(tmp))) # the file itself last
     if (!.renameOver(fns[i], to[i])) stop("could not place ", to[i])
-  ok <- TRUE
   if (!fromTable) invisible(path) # a function of the caller's: it knows what it wrote
   else if (.isSpatRaster(x)) terra::rast(path)
   else if (.isSpatVector(x)) terra::vect(path)

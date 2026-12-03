@@ -8,6 +8,26 @@ skip_if_no_token <- function() {
   testthat::skip_if_not(googledrive::drive_has_token(), "No Drive token")
 }
 
+## Probe the GADM host with a short timeout. geodata::gadm() talks to geodata.ucdavis.edu; when
+## that endpoint is slow or unreachable (SSL hiccups, DNS, packet drops) its retry loop can stall
+## a test for minutes, and it then returns NULL, which sends code that wants a boundary down a
+## fallback the test is not about. Bail out cleanly instead.
+gadmReachable <- function() {
+  .requireNamespace("httr2") && tryCatch({
+    httr2::request("https://geodata.ucdavis.edu/") |>
+      httr2::req_method("HEAD") |>
+      httr2::req_timeout(5) |>
+      httr2::req_error(is_error = function(resp) FALSE) |>
+      httr2::req_perform()
+    TRUE
+  }, error = function(e) FALSE)
+}
+
+skip_if_gadm_unreachable <- function() {
+  testthat::skip_if_not(.requireNamespace("httr2"), "httr2 not available for probe")
+  testthat::skip_if_not(gadmReachable(), "geodata.ucdavis.edu unreachable")
+}
+
 ## Authenticate to Google Drive from the credential the CI workflow staged
 ## (PredictiveEcology/actions stage-gdrive-auth), or one you point at locally.
 ## Each env var holds a PATH, and at most one is set:

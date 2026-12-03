@@ -10,16 +10,16 @@ test_that("saveViaTemp: a failed write leaves the previous file and no temporary
   expect_identical(list.files(d, all.files = TRUE, no.. = TRUE), "x.rds")
 })
 
-test_that("saveViaTemp: the target is complete when the writer is done; the temporary file is hidden, beside it, with its extension", {
+test_that("saveViaTemp: the target is complete when the writer is done; the temporary file has its name, in a hidden folder beside it", {
   d <- withr::local_tempdir()
   f <- file.path(d, "x.csv")
   seen <- NULL
   saveViaTemp(c("a", "1"), f, writer = function(x, file) {
     seen <<- file
     expect_false(file.exists(f))
-    expect_identical(tools::file_ext(file), "csv")
-    expect_identical(dirname(file), dirname(f))
-    expect_true(startsWith(basename(file), "."))
+    expect_identical(basename(file), basename(f))
+    expect_identical(dirname(dirname(file)), dirname(f))
+    expect_true(startsWith(basename(dirname(file)), "."))
     writeLines(x, file)
   })
   expect_false(file.exists(seen))
@@ -173,4 +173,19 @@ test_that("saveViaTemp: a file with no extension keeps its name", {
   d <- withr::local_tempdir()
   saveViaTemp("k", file.path(d, "ad7dc9c473d0be8e"), writer = writeLines)
   expect_identical(list.files(d, all.files = TRUE, no.. = TRUE), "ad7dc9c473d0be8e")
+})
+
+## A save listed the whole folder of `path` to find what the writer made: 20 s per save in a cache
+## folder of 2.3 million files on GPFS, three saves per Cache() hit, all under the entry's lock.
+test_that("saveViaTemp: what the writer made is found without listing the target's folder", {
+  d <- withr::local_tempdir()
+  f <- file.path(d, "x.rds")
+  file.create(file.path(d, paste0("other", 1:3, ".rds")))
+  saveViaTemp(1:3, f, writer = function(x, file) {
+    ## the temporary file is alone in its folder, so listing that folder finds all of the save
+    expect_length(list.files(dirname(file), all.files = TRUE, no.. = TRUE), 0L)
+    saveRDS(x, file)
+  })
+  expect_identical(readRDS(f), 1:3)
+  expect_identical(list.files(d, all.files = TRUE, no.. = TRUE), c(paste0("other", 1:3, ".rds"), "x.rds"))
 })
