@@ -181,6 +181,9 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
                                                 drv, conn, verbose = verbose)
 
     if (!identical2(.returnNothing, outputFromDisk)) {
+      ## The entry is loaded: free it for the next reader now. What follows only rewrites tags,
+      ## under the tag lock, as it does after a memoised hit, which never takes this lock.
+      releaseLockFile(locked)
       .maybeRecordUrlForCache(callList, keyFull, cachePaths, drv, conn,
                               isHit = TRUE, .callingEnv = .callingEnv,
                               urlFrameId = .urlFrameId)
