@@ -1225,20 +1225,7 @@ test_that("prepInputs(dlFun = ...) ignores pre-existing files in destinationPath
 test_that("prepInputs when fun = NA", {
   skip_on_cran()
 
-  ## Probe the GADM host with a short timeout. The test below calls
-  ## geodata::gadm(), which talks to geodata.ucdavis.edu — when that endpoint
-  ## is slow/unreachable (SSL hiccups, DNS, packet drops) geodata's internal
-  ## retry loop can stall the test for minutes. Bail out cleanly instead.
-  skip_if_not(.requireNamespace("httr2"), "httr2 not available for probe")
-  gadmReachable <- tryCatch({
-    httr2::request("https://geodata.ucdavis.edu/") |>
-      httr2::req_method("HEAD") |>
-      httr2::req_timeout(5) |>
-      httr2::req_error(is_error = function(resp) FALSE) |>
-      httr2::req_perform()
-    TRUE
-  }, error = function(e) FALSE)
-  skip_if_not(isTRUE(gadmReachable), "geodata.ucdavis.edu unreachable")
+  skip_if_gadm_unreachable() # the test below calls geodata::gadm()
 
   testInit(
     c("sf", "terra"),
@@ -1717,10 +1704,13 @@ test_that("options inputPaths", {
   withr::local_options("reproducible.inputPathsRecursive" = FALSE)
 
   mess1 <- capture_messages({
-    test0 <- try(getDataFn(path = tmpdir, country = "LUX", quiet = TRUE), silent = TRUE)
+    ## not tried when the server does not answer: geodata's retry loop can stall for minutes
+    test0 <- if (gadmReachable()) try(getDataFn(path = tmpdir, country = "LUX", quiet = TRUE), silent = TRUE)
   })
 
-  useGADM <- !is(test0, "try-error") && any(grepl("server seems|server is", mess1)) %in% FALSE # NROW(dir(tmpdir, recursive = TRUE)) > 0
+  ## geodata::gadm() returns NULL, with a warning and no error, when its server cannot be reached
+  useGADM <- !is(test0, "try-error") && !is.null(test0) &&
+    any(grepl("server seems|server is", mess1)) %in% FALSE # NROW(dir(tmpdir, recursive = TRUE)) > 0
 
   if (useGADM) {
     # noisyOutput <- capture.output(type = "message", {
@@ -1852,6 +1842,13 @@ test_that("options inputPaths", {
 
   withr::local_options("reproducible.inputPaths" = tmpdir)
   tmpdir2 <- file.path(tmpdir, rndstr(1, 5))
+  if (useGADM) {
+    ## testInit() made a new, empty tmpdir, so this needs the GADM server again; it may have gone
+    ## since the check at the top. A copy fetched here is what the dlFun below then reads.
+    skip_if_gadm_unreachable()
+    test0 <- try(suppressWarnings(getDataFn(path = tmpdir, country = "LUX", level = 0, quiet = TRUE)), silent = TRUE)
+    skip_if(is(test0, "try-error") || is.null(test0), "geodata.ucdavis.edu unreachable")
+  }
   url_2 = if (!useGADM) url2 else f$url
   targetFile_2 = if (useGADM) theFile else f$targetFile
   dlFun_2 = if (useGADM) getDataFn else NULL
