@@ -1941,8 +1941,24 @@ extractFileNOTtoChecksum <- function(cs, destinationPath, filesToChecksum,
 
 
 
+## CHECKSUMS.txt is read, merged and written back here, and many processes can share one (a folder
+## several jobs download into, e.g. the shared folder of reproducible.destinationPathShared). The
+## write itself is safe (saveViaTemp()), but two read-merge-writes at once lose one process's rows,
+## so each holds the file's lock, as a cache entry's tag file rewrite does (CacheTagLockFile()).
+## Hidden, so Checksums() does not list it. Callers may hold a .withStashLock(); none is taken inside.
+checksumsLockFile <- function(checkSumFilePath) {
+  file.path(dirname(checkSumFilePath), paste0(".", basename(checkSumFilePath), suffixLockFile()))
+}
+
 appendChecksumsTableWithCS <- function(append, checkSumFilePath, destinationPath,
                                        filesToChecksum, currentFiles, verbose) {
+  withLockFile(checksumsLockFile(checkSumFilePath), verbose = verbose,
+               appendChecksumsTableWithCSLocked(append, checkSumFilePath, destinationPath,
+                                                filesToChecksum, currentFiles, verbose))
+}
+
+appendChecksumsTableWithCSLocked <- function(append, checkSumFilePath, destinationPath,
+                                             filesToChecksum, currentFiles, verbose) {
   if (append) {
     cs <- readCheckSumFilePath(checkSumFilePath, destinationPath, filesToChecksum)
     if (is.null(cs)) {
