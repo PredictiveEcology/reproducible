@@ -579,6 +579,7 @@ pp_resolve_needed_files <- function(ctx) {
         filesToChecksum  = unique(filesToChecksum),
         destinationPath  = ctx$destinationPath,
         append           = results$needChecksums >= 2L,
+        verbose          = ctx$verbose,
         archive          = ctx$archive
       )
       ctx$needChecksums <- 0L
@@ -1261,6 +1262,7 @@ pp_finalize <- function(ctx) {
         filesToChecksum  = basename2(unique(filesToChecksum)),
         destinationPath  = csp,
         append           = needChecksums >= 2L,
+        verbose          = ctx$verbose,
         archive          = ctx$archive
       )
     }
@@ -2167,6 +2169,7 @@ linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
           filesToChecksum = unique(filesToChecksum),
           destinationPath = destinationPath,
           append = needChecksums >= 2,
+          verbose = verbose,
           archive = archive
         )
         needChecksums <- 0
