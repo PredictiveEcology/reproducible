@@ -126,3 +126,25 @@ test_that("concurrent tag writes to one entry lose none of them", {
                    drv = NULL, conn = NULL)
   expect_equal(sum(startsWith(tags$tagKey, "writer")), nProc * nEach)
 })
+
+## filelock's main branch (and the PredictiveEcology fork) says "Can't open lock file", 1.0.3 says
+## "Cannot open lock file"; acquireLockFile() matched only the second, so with the first an
+## inaccessible or fd-starved lock file stopped the job instead of being retried.
+test_that("acquireLockFile() retries an unopenable lock file under either filelock wording", {
+  skip_if_not_installed("filelock")
+  testInit()
+  lockFn <- filelock::lock
+  for (wording in c("Can't open lock file `%s`: Too many open files.",
+                    "Cannot open lock file: Too many open files")) {
+    lp <- file.path(tmpdir, paste0(basename(tempfile()), ".lock"))
+    tries <- 0L
+    testthat::local_mocked_bindings(lock = function(path, ...) {
+      tries <<- tries + 1L
+      if (tries == 1L) stop(sprintf(wording, path)) else lockFn(path, ...)
+    }, .package = "filelock")
+    lck <- acquireLockFile(lp, verbose = -1)
+    expect_s3_class(lck, "filelock_lock")
+    expect_identical(tries, 2L)
+    filelock::unlock(lck)
+  }
+})
