@@ -156,8 +156,10 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
       return(returnInClassOfInput(outputFromMemoise, callList$func_call, keyFull$key, cachePaths, verbose))
     }
 
-    # After memoising fail, try files; need to check Cache dir and set lockfile
-    locked <- lockFile(cachePaths[[1]], keyFull$key, verbose = verbose)
+    # After memoising fail, try files; need to check Cache dir and set lockfile.
+    # Readers of an existing entry share the lock, so many jobs load one entry at the same time;
+    # only a miss takes it exclusively (below), as it is the one that writes.
+    locked <- lockFile(cachePaths[[1]], keyFull$key, verbose = verbose, exclusive = FALSE)
 
     if (useDBI()) {
       connOrig <- conn
@@ -172,13 +174,23 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
     }
 
     # Check if keyFull$key is on disk and return if it is there
-    outputFromDisk <- check_and_get_cached_copy(keyFull, cachePaths, cache_file, callList$.functionName, callList$func,
-                                                useCache, useCloud, cloudFolderID, gdriveLs,
-                                                full_call = callList$new_call,
-                                                outputObjects = outputObjects,
-                                                cacheSaveFormat = cacheSaveFormat,
-                                                .cacheChaining = .cacheChaining,
-                                                drv, conn, verbose = verbose)
+    getFromDisk <- function()
+      check_and_get_cached_copy(keyFull, cachePaths, cache_file, callList$.functionName, callList$func,
+                                useCache, useCloud, cloudFolderID, gdriveLs,
+                                full_call = callList$new_call,
+                                outputObjects = outputObjects,
+                                cacheSaveFormat = cacheSaveFormat,
+                                .cacheChaining = .cacheChaining,
+                                drv, conn, verbose = verbose)
+    outputFromDisk <- getFromDisk()
+    if (identical2(.returnNothing, outputFromDisk)) {
+      ## A miss: this call will write the entry. A shared lock cannot be upgraded in place (two
+      ## readers each waiting to upgrade would wait for each other for ever), so release it, take the
+      ## exclusive lock, and look again: another process may have written the entry meanwhile.
+      releaseLockFile(locked)
+      locked <- lockFile(cachePaths[[1]], keyFull$key, verbose = verbose)
+      outputFromDisk <- getFromDisk()
+    }
 
     if (!identical2(.returnNothing, outputFromDisk)) {
       ## The entry is loaded: free it for the next reader now. What follows only rewrites tags,

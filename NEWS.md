@@ -1,5 +1,9 @@
 # reproducible (development version)
 
+## Enhancements
+
+* Several processes loading the same cached entry no longer wait for each other. `Cache()` held an exclusive lock on the entry for its whole call, so on a shared file system dozens of jobs loading one large entry loaded it one at a time (jobs waited hours). A call now takes a shared lock, which any number of readers hold together, and loads a hit under it. A miss releases it, takes the exclusive lock, looks again (another process may have written the entry meanwhile), then computes and saves as before. `acquireLockFile()` and `lockFile()` gain `exclusive` (default `TRUE`, so the tag, checksums and other locks are unchanged). A shared lock's file is not deleted on release, as other readers hold it. `test-lockShared.R`.
+
 ## Bug fixes
 
 * A cache lock file that could not be opened (too many open files, or a file owned by another user) stopped the job instead of being retried, with filelock versions that word the error "Can't open lock file" (its main branch and the PredictiveEcology fork). `acquireLockFile()` matched only "Cannot open lock file". It now matches both. `test-fileTypeAndLock.R`.

@@ -128,6 +128,8 @@ check_and_get_memoised_copy <- function(detailed_key, cachePaths, functionName, 
 
 
 releaseLockFile <- function(locked) {
+  ## A shared lock is never removed on release: other readers hold the same file, and a newcomer
+  ## making a new file at the path would hold "the" exclusive lock together with them.
   ## The fcntl lock protects the critical section, not the file's existence. Deleting the file is
   ## only safe if every waiter notices it is gone: filelock >= 1.0.3.9002 (PredictiveEcology) checks,
   ## after acquiring, that the file it locked is still the one at the path, and deletes the file
@@ -135,7 +137,8 @@ releaseLockFile <- function(locked) {
   ## on a new file at the same path would both hold "the" lock. So the file is deleted only when
   ## this filelock supports it, and reproducible.lockFileRemove (default TRUE) is not FALSE; else it
   ## is kept, as before, and one empty lock file per cache entry accumulates.
-  if (isTRUE(getOption("reproducible.lockFileRemove", TRUE)) && .filelockCanRemove())
+  if (!isTRUE(attr(locked, "shared")) &&
+      isTRUE(getOption("reproducible.lockFileRemove", TRUE)) && .filelockCanRemove())
     filelock::unlock(locked, remove = TRUE)
   else
     filelock::unlock(locked)
@@ -162,9 +165,10 @@ releaseLockFile <- function(locked) {
 ## first and any database lock second, which is a single consistent ordering.
 lockFile <- function(cachePath, cache_key,
                      envir   = parent.frame(),
-                     verbose = getOption("reproducible.verbose")) {
+                     verbose = getOption("reproducible.verbose"),
+                     exclusive = TRUE) {
   locked <- acquireLockFile(file.path(CacheStorageDir(cachePath), paste0(cache_key, suffixLockFile())),
-                            verbose = verbose)
+                            verbose = verbose, exclusive = exclusive)
   # Ensure release when the *outer* scope exits
   on.exit2(releaseLockFile(locked), envir = envir)
   locked
@@ -173,8 +177,10 @@ lockFile <- function(cachePath, cache_key,
 ## The one lock primitive: lockFile(), withLockFile() and .withStashLock() all lock through it.
 ## Waits for any other process holding `lock_path`; returns NULL only if `timeout` (ms) passes first.
 ## A lock this process already holds is not waited on: filelock counts it, and the inner release
-## does not free the outer lock.
-acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("reproducible.verbose")) {
+## does not free the outer lock. `exclusive = FALSE` takes a shared lock: any number of processes
+## hold one together, and an exclusive lock waits for all of them (and they for it).
+acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("reproducible.verbose"),
+                            exclusive = TRUE) {
   dir.create(dirname(lock_path), showWarnings = FALSE, recursive = TRUE)
 
   ## Three outcomes from filelock::lock:
@@ -200,7 +206,7 @@ acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("repro
     ## The first attempt does not wait, so the message below is given before any wait. Later attempts
     ## wait on the lock itself rather than sleeping, so it is taken as soon as it is released.
     locked <- tryCatch(
-      filelock::lock(lock_path, timeout = if (waiting) 2500L else 0L),
+      filelock::lock(lock_path, exclusive = exclusive, timeout = if (waiting) 2500L else 0L),
       error = function(e) {
         msg <- conditionMessage(e)
         if (grepl("Resource deadlock avoided", msg, fixed = TRUE)) {
@@ -260,6 +266,7 @@ acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("repro
 
   if (waiting)
     messageCache("  ... ", lock_path, " released, continuing ... ", verbose = verbose + 2)
+  if (!exclusive) attr(locked, "shared") <- TRUE
   locked
 }
 
