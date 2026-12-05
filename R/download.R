@@ -1520,15 +1520,40 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
             stop(.txtBrowserChallenge, call. = FALSE)
           }
           stop(e)
+        },
+        error = function(e) {
+          # The transfer died part-way through the body (e.g. curl error 18
+          # "transfer closed with outstanding read data remaining", or 92, an
+          # HTTP/2 stream reset): some servers cut every connection at a fixed
+          # byte count. If bytes arrived and the server takes Range requests,
+          # fetch the rest instead of failing. Otherwise the error stands.
+          if (isTRUE(file.size(partFile) > 0) &&
+              .dlResume(url, partFile, verbose = verbose)) {
+            return(NULL)
+          }
+          stop(e)
         }
       )
+      if (is.null(resp)) { # cut short, then completed by .dlResume()
+        if (!.renameOver(partFile, destFile))
+          stop("Download of ", url, " could not be moved into place at ", destFile, call. = FALSE)
+        needDwnFl <- FALSE
+        break
+      }
       # Detect an HTML "Request Rejected" page (some servers return it with HTTP
       # 200). For the streamed path read only the head of the file rather than the
       # whole (possibly multi-GB) body into a string.
       a <- if (streamProg) .dlRejectionProbeFile(partFile) else httr2::resp_body_string(resp)
       isRjcted <- grepl("Request Rejected", a)
       if (!isTRUE(any(isRjcted)) && !httr2::resp_is_error(resp)) {
-        .dlCheckSize(partFile, resp, url)
+        tryCatch(.dlCheckSize(partFile, resp, url), error = function(e) {
+          # fewer bytes than Content-Length, without a transfer error: resume as above
+          got <- file.size(partFile)
+          expected <- suppressWarnings(as.numeric(httr2::resp_header(resp, "content-length")))
+          if (!(isTRUE(got > 0) && isTRUE(got < expected) &&
+                .dlResume(url, partFile, size = expected, verbose = verbose)))
+            stop(e)
+        })
         if (!.renameOver(partFile, destFile))
           stop("Download of ", url, " could not be moved into place at ", destFile, call. = FALSE)
         needDwnFl <- FALSE
@@ -1619,6 +1644,100 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
                       verbose = verbose)
   }
   resp
+}
+
+#' Finish a download that was cut short, with HTTP Range requests
+#'
+#' Some servers end every connection after a fixed number of bytes, so a large
+#' file never arrives in one transfer, however often it is retried. When the
+#' server advertises `Accept-Ranges: bytes` (see [.probeRange()]), this asks for
+#' the missing tail, `Range: bytes=<size of partFile>-`, and appends it to
+#' `partFile`; a tail that is itself cut short is resumed again, up to
+#' `getOption("reproducible.download.resumeTries", 5L)` requests in all. One
+#' connection at a time. Only a `206` whose `Content-Range` starts at the first
+#' missing byte is appended: a `200` (the server ignored the range, or, with
+#' `If-Range`, the file changed) or any other answer ends the attempt, and the
+#' caller reports the original failure.
+#'
+#' @param url The URL being downloaded.
+#' @param partFile The partial download; appended to.
+#' @param size The full size in bytes, if known (e.g. the `Content-Length` of
+#'   the first response). Must agree with the server's answer to a HEAD request.
+#' @param verbose Numeric verbosity level.
+#' @return `TRUE` if `partFile` now holds the full `size` bytes, else `FALSE`.
+#' @noRd
+.dlResume <- function(url, partFile, size = NA_real_,
+                      verbose = getOption("reproducible.verbose", 1)) {
+  tries <- suppressWarnings(as.integer(getOption("reproducible.download.resumeTries", 5L))[1])
+  if (is.na(tries) || tries < 1L) return(FALSE)
+  if (!(.requireNamespace("httr2") && .requireNamespace("curl"))) return(FALSE)
+  info <- .probeRange(url, verbose = verbose)
+  if (!isTRUE(info$acceptRanges) || !isTRUE(info$size > 0)) return(FALSE)
+  size <- as.numeric(size)[1]
+  if (!is.na(size) && !isTRUE(size == info$size)) return(FALSE)
+  size <- info$size
+  ## If-Range makes a server send the whole (changed) file with 200, not a mismatched tail;
+  ## only a strong validator is allowed there
+  etag <- info$etag
+  if (!is.null(etag) && (startsWith(etag, "W/") || !nzchar(etag))) etag <- NULL
+
+  for (k in seq_len(tries)) {
+    have <- file.size(partFile)
+    if (is.na(have) || have <= 0 || have >= size) break
+    messagePreProcess("Download stopped at ", .humanBytes(have), " of ", .humanBytes(size),
+                      "; requesting the rest (", k, " of ", tries, ") ...", verbose = verbose)
+    appended <- .dlAppendTail(url, partFile, from = have, etag = etag, verbose = verbose)
+    if (!isTRUE(appended)) return(FALSE)
+  }
+  isTRUE(file.size(partFile) == size)
+}
+
+#' Append the body of a `206` answer to a partial download
+#'
+#' Helper of [.dlResume()]: requests `url` from byte `from` (with `If-Range:
+#' etag` when given) into a temporary file beside `partFile`, and appends that
+#' to `partFile` only if the answer is `206` and its `Content-Range` starts at
+#' `from`. `curl::curl_fetch_disk()` keeps every byte received before a
+#' transfer error, so a tail that is cut short again is appended as far as it
+#' got.
+#' @return `TRUE` if the answer was a matching `206` (its body, possibly
+#'   incomplete, appended), `FALSE` otherwise (nothing written).
+#' @noRd
+.dlAppendTail <- function(url, partFile, from, etag = NULL,
+                          verbose = getOption("reproducible.verbose", 1)) {
+  h <- curl::new_handle()
+  curl::handle_setopt(
+    h, followlocation = TRUE,
+    connecttimeout = as.integer(getOption("reproducible.connecttimeout", 30L))[1],
+    timeout = as.integer(getOption("reproducible.timeout", 12000))[1]
+  )
+  ua <- getOption("reproducible.useragent")
+  if (!is.null(ua)) curl::handle_setopt(h, useragent = ua)
+  hdrs <- list(Range = paste0("bytes=", format(from, scientific = FALSE), "-"))
+  if (!is.null(etag)) hdrs[["If-Range"]] <- etag
+  curl::handle_setheaders(h, .list = hdrs)
+  tailFile <- paste0(partFile, ".tail")
+  on.exit(unlink(tailFile), add = TRUE)
+  err <- tryCatch({
+    curl::curl_fetch_disk(url, tailFile, handle = h)
+    NULL
+  }, error = function(e) e)
+  d <- curl::handle_data(h)
+  cr <- curl::parse_headers_list(d$headers)[["content-range"]]
+  start <- if (is.null(cr)) NA_real_ else
+    suppressWarnings(as.numeric(sub("^bytes\\s+([0-9]+)-.*$", "\\1", cr)))
+  if (!identical(as.integer(d$status_code), 206L) || !isTRUE(start == from)) {
+    messagePreProcess("  the server answered ",
+                      if (isTRUE(d$status_code > 0)) d$status_code else conditionMessage(err),
+                      if (!is.null(cr)) paste0(" (Content-Range: ", cr, ")"),
+                      " instead of 206 from byte ", format(from, scientific = FALSE),
+                      "; not resuming.", verbose = verbose)
+    return(FALSE)
+  }
+  if (isTRUE(file.size(tailFile) > 0) && !isTRUE(file.append(partFile, tailFile)))
+    stop("Could not append the rest of the download to ", partFile, call. = FALSE)
+  if (!is.null(err)) messagePreProcess("  ", conditionMessage(err), verbose = verbose)
+  TRUE
 }
 
 #' Stop if a downloaded file is shorter or longer than the server said
@@ -1728,8 +1847,8 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 #'
 #' @param url The URL to probe.
 #' @param verbose Numeric verbosity level.
-#' @return A list with `size` (numeric, bytes or `NA`) and `acceptRanges`
-#'   (logical).
+#' @return A list with `size` (numeric, bytes or `NA`), `acceptRanges`
+#'   (logical) and `etag` (the `ETag` header, or `NULL`).
 #' @keywords internal
 #' @rdname dot-probeRange
 .probeRange <- function(url, verbose = getOption("reproducible.verbose", 1)) {
@@ -1752,6 +1871,7 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   }
   cl <- httr2::resp_header(resp, "content-length")
   ar <- httr2::resp_header(resp, "accept-ranges")
+  out$etag <- httr2::resp_header(resp, "etag")
   if (!is.null(cl)) {
     out$size <- suppressWarnings(as.numeric(cl))
   }

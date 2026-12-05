@@ -100,6 +100,15 @@ nothing, so \code{preProcess()} instead streams the body and reports progress
 via \code{\link[=messagePreProcess]{messagePreProcess()}} (which the calling app can timestamp). In a
 dynamic terminal the native in-place bar is used and this has no effect.
 }
+\item{\code{download.resumeTries}}{
+Default: \code{5L}. When a single-stream download ends before the server's
+\code{Content-Length} (the connection dropped part-way through the body) and the
+server advertises \verb{Accept-Ranges: bytes}, \code{\link[=dlGeneric]{dlGeneric()}} asks for the rest
+with \verb{Range: bytes=<bytes received>-}, one connection at a time, and appends
+it to the partial file. This is the maximum number of such requests per
+download. A server that answers \code{200} instead of \verb{206 Partial Content} is
+not appended to; the download then fails as before. \code{0} turns resuming off.
+}
 \item{\code{drv}}{
 Default: \code{NULL}, i.e., \code{RSQLite::SQLite()} when \code{useDBI} is \code{TRUE}. Sets the driver for the
 backend database system. Only tested with \code{RSQLite::SQLite()} and \code{RPostgres::Postgres()}.

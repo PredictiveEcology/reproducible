@@ -12,8 +12,8 @@
 \item{verbose}{Numeric verbosity level.}
 }
 \value{
-A list with \code{size} (numeric, bytes or \code{NA}) and \code{acceptRanges}
-(logical).
+A list with \code{size} (numeric, bytes or \code{NA}), \code{acceptRanges}
+(logical) and \code{etag} (the \code{ETag} header, or \code{NULL}).
 }
 \description{
 Internal helper for the parallel ranged download path. Sends a HEAD request
