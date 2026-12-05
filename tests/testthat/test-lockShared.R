@@ -136,3 +136,25 @@ test_that("deleting a corrupt entry leaves the entry's lock file alone", {
   expect_true(any(basename(deleted) %in% basename(stored))) # the cleanup ran
   expect_false(any(grepl(paste0(suffixLockFile(), "$"), deleted)))
 })
+
+## Several processes open the cache's SQLite database at once now that readers share the entry's lock.
+## Switching a database to WAL mode needs it to itself, so one process that meets another using the
+## database during that switch got "database is locked" and Cache() failed.
+test_that("opening the cache database while another process is using it does not fail", {
+  skip_if_not_installed("RSQLite")
+  testInit(opts = list(reproducible.useMemoise = FALSE, reproducible.useDBI = TRUE))
+  cachePath <- file.path(tmpdir, "walCache")
+  checkPath(cachePath, create = TRUE)
+  dbFile <- CacheDBFile(cachePath, drv = RSQLite::SQLite())
+  other <- DBI::dbConnect(RSQLite::SQLite(), dbFile) # a database not yet in WAL mode
+  on.exit(DBI::dbDisconnect(other), add = TRUE)
+  DBI::dbExecute(other, "CREATE TABLE t (x)")
+  DBI::dbExecute(other, "BEGIN")
+  DBI::dbGetQuery(other, "SELECT * FROM t") # holds a read lock: no other connection can switch to WAL
+  expect_no_error(conns <- createConns(cachePath, list(), RSQLite::SQLite(), verbose = -2))
+  DBI::dbDisconnect(conns[[1]])
+  DBI::dbExecute(other, "ROLLBACK")
+  conn <- dbConnectAll(RSQLite::SQLite(), cachePath = cachePath) # the switch happens on a later connection
+  on.exit(DBI::dbDisconnect(conn), add = TRUE)
+  expect_identical(tolower(DBI::dbGetQuery(conn, "PRAGMA journal_mode;")[[1]]), "wal")
+})

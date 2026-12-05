@@ -1,9 +1,5 @@
 # reproducible (development version)
 
-## Enhancements
-
-* Several processes loading the same cached entry no longer wait for each other. `Cache()` held an exclusive lock on the entry for its whole call, so on a shared file system dozens of jobs loading one large entry loaded it one at a time (jobs waited hours). A call now takes a shared lock, which any number of readers hold together, and loads a hit under it. A miss releases it, takes the exclusive lock, looks again (another process may have written the entry meanwhile), then computes and saves as before. `acquireLockFile()` and `lockFile()` gain `exclusive` (default `TRUE`, so the tag, checksums and other locks are unchanged). A shared lock's file is not deleted on release, as other readers hold it. `test-lockShared.R`.
-
 ## Bug fixes
 
 * A cache lock file that could not be opened (too many open files, or a file owned by another user) stopped the job instead of being retried, with filelock versions that word the error "Can't open lock file" (its main branch and the PredictiveEcology fork). `acquireLockFile()` matched only "Cannot open lock file". It now matches both. `test-fileTypeAndLock.R`.
@@ -28,6 +24,8 @@
 * `.remoteMetadata()` (the saved Google Drive and HTTP HEAD answers used offline) rewrote the saved answer on every call that reached the remote, even when nothing had changed, so parallel jobs queued behind one clear, save and lock per file checked. It now reads the saved answer and replaces it only when the fields that identify the content differ (Drive: `id`, `name`, `md5Checksum`, `modifiedTime`, `size` per row; HEAD: ETag, content length, content disposition, not the per-request `Date`). The remote is still asked every time and its fresh answer is returned.
 
 ## Enhancements
+
+* Several processes loading the same cached entry no longer wait for each other. `Cache()` held an exclusive lock on the entry for its whole call, so on a shared file system dozens of jobs loading one large entry loaded it one at a time (jobs waited hours). A call now takes a shared lock, which any number of readers hold together, and loads a hit under it. A miss releases it, takes the exclusive lock, looks again (another process may have written the entry meanwhile), then computes and saves as before. `acquireLockFile()` and `lockFile()` gain `exclusive` (default `TRUE`, so the tag, checksums and other locks are unchanged). A shared lock's file is not deleted on release, as other readers hold it. Only a plain hit is loaded under the shared lock; a hit that would write (overwrite, a format change, file-backed parts to restore, a corrupt entry) is redone under the exclusive lock, and the clean-up of a corrupt entry no longer deletes the entry's lock files. Every SQLite connection now waits up to 5 s for a busy database, and the switch to WAL mode is made only when the database is not in it already: two processes opening the cache's database at once under the shared lock made one fail with "database is locked". `test-lockShared.R`.
 
 * `CacheGeoWrite()` (and so `CacheGeo()`) stamps each row it writes with `writtenAt`, the time it was written (`POSIXct`, UTC); rows written before have `NA`. A reader looking for the newest row of an entry across several ledger files can read them newest-modified first and stop once its rows are newer than the next file, since no row is newer than its file. Rewriting rows unchanged keeps their old stamp, so the file is still left as it was. `test-cacheGeoFamily.R`.
 * `CacheGeoRead()` on a Google Drive remote asks Drive only for the ledger's file name, not for the whole folder, so reading many ledgers from a large folder no longer lists every file each time.
