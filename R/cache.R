@@ -181,14 +181,16 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
                                 outputObjects = outputObjects,
                                 cacheSaveFormat = cacheSaveFormat,
                                 .cacheChaining = .cacheChaining,
-                                drv, conn, verbose = verbose)
+                                drv, conn, verbose = verbose, readOnly = readOnly)
+    readOnly <- TRUE # under the shared lock nothing is written to the entry
     outputFromDisk <- getFromDisk()
-    if (identical2(.returnNothing, outputFromDisk)) {
-      ## A miss: this call will write the entry. A shared lock cannot be upgraded in place (two
-      ## readers each waiting to upgrade would wait for each other for ever), so release it, take the
-      ## exclusive lock, and look again: another process may have written the entry meanwhile.
+    if (identical2(.returnNothing, outputFromDisk) || identical(.needsExclusive, outputFromDisk)) {
+      ## A miss, or a hit that must write (see loadFromDiskOrMemoise()): this call will write the
+      ## entry. A shared lock cannot be upgraded in place (two readers each waiting to
+      ## upgrade would wait for each other for ever), so release it, take the exclusive lock, and look again: another process may have written the entry meanwhile.
       releaseLockFile(locked)
       locked <- lockFile(cachePaths[[1]], keyFull$key, verbose = verbose)
+      readOnly <- FALSE
       outputFromDisk <- getFromDisk()
     }
 
@@ -322,6 +324,7 @@ cache2 <- Cache
 
 
 .returnNothing <- ".nothing"
+.needsExclusive <- ".needsExclusive"
 
 
 skipCache <- function(FUN, ..., usesDots, functionName, useCache, verbose, .callingEnv) {

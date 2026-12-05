@@ -64,3 +64,72 @@ test_that("a miss under the shared lock is computed once, and an entry written m
   expect_identical(ran, 1L)
   expect_identical(c(a), c(b))
 })
+
+## The shared lock only covers reading. The lock calls Cache() makes, as "shared" or "exclusive".
+lockModesInCache <- function(expr) {
+  modes <- character()
+  real <- lockFile
+  testthat::local_mocked_bindings(lockFile = function(..., exclusive = TRUE) {
+    modes <<- c(modes, if (exclusive) "exclusive" else "shared")
+    real(..., exclusive = exclusive)
+  }, .env = parent.frame())
+  force(expr)
+  modes
+}
+
+test_that("a plain hit takes the shared lock only; a miss takes the shared, then the exclusive", {
+  testInit(opts = list(reproducible.useMemoise = FALSE, reproducible.useDBI = FALSE))
+  expect_identical(lockModesInCache(Cache(rnorm, 3, cachePath = tmpCache)), c("shared", "exclusive"))
+  expect_identical(lockModesInCache(Cache(rnorm, 3, cachePath = tmpCache)), "shared")
+})
+
+test_that("a hit that writes (overwrite, file-backed parts) is done under the exclusive lock", {
+  skip_if_not_installed("terra")
+  testInit("terra", opts = list(reproducible.useMemoise = FALSE, reproducible.useDBI = FALSE))
+  mkRast <- function(f) terra::writeRaster(terra::rast(nrows = 5, ncols = 5, vals = 1), f, overwrite = TRUE)
+  f <- file.path(tmpdir, "r.tif")
+  Cache(mkRast, f, cachePath = tmpCache)
+  expect_identical(lockModesInCache(Cache(mkRast, f, cachePath = tmpCache)), c("shared", "exclusive"))
+  Cache(rnorm, 3, cachePath = tmpCache)
+  expect_identical(lockModesInCache(Cache(rnorm, 3, cachePath = tmpCache, useCache = "overwrite")),
+                   c("shared", "exclusive"))
+})
+
+test_that("an entry written between the shared release and the exclusive take is loaded, not recomputed", {
+  testInit(opts = list(reproducible.useMemoise = FALSE, reproducible.useDBI = FALSE))
+  ran <- 0L
+  f <- function(x) { ran <<- ran + 1L; rnorm(x) }
+  real <- lockFile
+  other <- FALSE
+  testthat::local_mocked_bindings(lockFile = function(..., exclusive = TRUE) {
+    ## "another process" writes the entry just before this call gets the exclusive lock
+    if (exclusive && !other) {
+      other <<- TRUE
+      b <- Cache(f, 3, cachePath = tmpCache)
+    }
+    real(..., exclusive = exclusive)
+  })
+  a <- Cache(f, 3, cachePath = tmpCache)
+  expect_true(other)
+  expect_identical(ran, 1L)
+  expect_false(isTRUE(attr(a, ".Cache")$newCache))
+})
+
+test_that("deleting a corrupt entry leaves the entry's lock file alone", {
+  testInit(opts = list(reproducible.useMemoise = FALSE, reproducible.useDBI = FALSE))
+  Cache(rnorm, 3, cachePath = tmpCache)
+  stored <- dir(CacheStorageDir(tmpCache), pattern = "\\.(qs2|rds|qs)$", full.names = TRUE)
+  stored <- stored[!grepl("dbFile", stored)]
+  expect_length(stored, 1L)
+  writeBin(as.raw(1:10), stored)
+  ## other readers may be holding the lock file, so nothing may delete it, even for a moment
+  deleted <- character()
+  realUnlink <- unlink
+  testthat::local_mocked_bindings(unlink = function(x, ...) {
+    deleted <<- c(deleted, x)
+    realUnlink(x, ...)
+  }, .package = "base")
+  Cache(rnorm, 3, cachePath = tmpCache, verbose = -2) # finds the corrupt entry, deletes it, recomputes
+  expect_true(any(basename(deleted) %in% basename(stored))) # the cleanup ran
+  expect_false(any(grepl(paste0(suffixLockFile(), "$"), deleted)))
+})

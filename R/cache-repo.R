@@ -7,7 +7,7 @@ check_and_get_cached_copy <- function(detailed_key, cachePaths, cache_file, func
                                       full_call, outputObjects,
                                       cacheSaveFormat = getOption("reproducible.cacheSaveFormat"),
                                       .cacheChaining = getOption("reproducible.cacheChaining", FALSE),
-                                      drv, conn, envir = parent.frame(), verbose) {
+                                      drv, conn, envir = parent.frame(), verbose, readOnly = FALSE) {
   cache_key <- detailed_key$key
   # Check if the result is already cached
   connOrig <- conn
@@ -76,7 +76,7 @@ check_and_get_cached_copy <- function(detailed_key, cachePaths, cache_file, func
                                     outputObjects = outputObjects,
                                     cacheSaveFormat = cacheSaveFormat,
                                     .cacheChaining = .cacheChaining,
-                                    drv = drv, conn = conn, verbose = verbose)
+                                    drv = drv, conn = conn, verbose = verbose, readOnly = readOnly)
     return(output)
 
   }
@@ -413,10 +413,15 @@ loadFromDiskOrMemoise <- function(fromMemoise = FALSE, useCache,
                                   full_call, outputObjects,
                                   cacheSaveFormat = getOption("reproducible.cacheSaveFormat"),
                                   .cacheChaining = getOption("reproducible.cacheChaining", FALSE),
-                                  drv, conn, verbose) {
+                                  drv, conn, verbose, readOnly = FALSE) {
 
+  ## `readOnly = TRUE`: the caller holds only a shared lock, so nothing may be written to the entry.
+  ## Where a hit would write (overwrite, a format change, restoring file-backed parts, deleting a
+  ## corrupt entry), this returns `.needsExclusive` instead, and the caller calls again holding the
+  ## exclusive lock.
   cache_key <- detailed_key$key
   if (identical(useCache, "overwrite")) {
+    if (readOnly) return(.needsExclusive)
     clearCacheOverwrite(cachePath, cache_key, functionName, drv, conn, verbose)
     return(invisible(.returnNothing))
   } else {
@@ -515,6 +520,9 @@ loadFromDiskOrMemoise <- function(fromMemoise = FALSE, useCache,
         rerun <- TRUE
       }
 
+      if (readOnly && (isTRUE(changedSaveFormat) || rerun || is(obj, "try-error") ||
+                       !isTRUE(try(length(Filenames(obj)) == 0L, silent = TRUE))))
+        return(.needsExclusive)
       if (isTRUE(changedSaveFormat)) {
         swapTry <- try(swapCacheFileFormat(
           wrappedObj = obj, cachePath = cachePath, drv = drv, conn = conn,
@@ -538,6 +546,8 @@ loadFromDiskOrMemoise <- function(fromMemoise = FALSE, useCache,
           rm(list = cache_key, envir = memoiseEnv(cachePath))
         messageCache("It looks like the cache file is corrupt or was interrupted during write; deleting and recalculating")
         otherFiles2 <- dir(CacheStorageDir(cachePath), pattern = cache_key, full.names = TRUE)
+        ## the lock files are the entry's lock, which this call holds, not part of the entry
+        otherFiles2 <- grep(paste0(suffixLockFile(), "$"), otherFiles2, value = TRUE, invert = TRUE)
         if (!is(shownCache, "try-error")) {
           if (!is.null(shownCache)) {
             otherFiles <- normPath(file.path(CacheStorageDir(cachePath),
