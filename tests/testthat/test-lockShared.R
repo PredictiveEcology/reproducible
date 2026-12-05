@@ -1,23 +1,26 @@
 ## Readers of a cached entry share its lock, so many jobs loading one large entry load it at the same
 ## time rather than one after another. A writer (a miss) still has the lock to itself.
 
-## A background R process that holds `lockPath` (shared or exclusive) for `secs`; returns once held.
+## A forked process that holds `lockPath` (shared or exclusive) for `secs`; returns once held.
+## Forked with parallel::mcparallel(), so these tests run on Unix-alikes only.
 holdLockInBackground <- function(lockPath, exclusive, secs) {
+  skip_on_os("windows")
   flag <- paste0(lockPath, ".held")
-  bg <- callr::r_bg(function(lockPath, exclusive, secs, flag) {
+  job <- parallel::mcparallel({
     l <- filelock::lock(lockPath, exclusive = exclusive, timeout = 0)
     file.create(flag)
     Sys.sleep(secs)
     filelock::unlock(l)
-  }, args = list(lockPath, exclusive, secs, flag))
-  for (i in 1:200) if (file.exists(flag) || !bg$is_alive()) break else Sys.sleep(0.05)
+  }, silent = TRUE)
+  for (i in 1:200) if (file.exists(flag)) break else Sys.sleep(0.05)
+  killJob <- function() tools::pskill(job$pid)
   skip_if_not(file.exists(flag), "the background process did not get the lock")
-  bg
+  list(kill = killJob)
 }
 
 test_that("a shared lock is held by two processes at once; an exclusive one waits for it", {
   skip_on_cran()
-  skip_if_not_installed("callr")
+  skip_if_not_installed("parallel")
   testInit()
   lf <- file.path(tmpdir, "x.lock")
   bg <- holdLockInBackground(lf, exclusive = FALSE, secs = 20)
@@ -30,7 +33,7 @@ test_that("a shared lock is held by two processes at once; an exclusive one wait
 
 test_that("an exclusive lock held elsewhere keeps a shared one waiting", {
   skip_on_cran()
-  skip_if_not_installed("callr")
+  skip_if_not_installed("parallel")
   testInit()
   lf <- file.path(tmpdir, "x.lock")
   bg <- holdLockInBackground(lf, exclusive = TRUE, secs = 20)
@@ -40,7 +43,7 @@ test_that("an exclusive lock held elsewhere keeps a shared one waiting", {
 
 test_that("a Cache() hit does not wait for another reader of the entry", {
   skip_on_cran()
-  skip_if_not_installed("callr")
+  skip_if_not_installed("parallel")
   testInit(opts = list(reproducible.useMemoise = FALSE, reproducible.useDBI = FALSE))
   a <- Cache(rnorm, 3, cachePath = tmpCache)
   cacheId <- gsub("\\..*$", "", dir(CacheStorageDir(tmpCache), pattern = "\\.(qs2|rds|qs)$")[1])
