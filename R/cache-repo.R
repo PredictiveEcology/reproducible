@@ -213,7 +213,7 @@ acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("repro
           Sys.sleep(runif(1L, 0.05, 0.2)) # the error returns at once; do not spin
           return(NULL)
         }
-        if (!grepl("Cannot open lock file", msg, fixed = TRUE)) stop(e)
+        if (!grepl("(Cannot|Can.t) open lock file", msg)) stop(e) # filelock 1.0.3 says "Cannot"; its main branch "Can't"
 
         if (grepl("Too many open files", msg, fixed = TRUE)) {
           emfile_attempts <<- emfile_attempts + 1L
