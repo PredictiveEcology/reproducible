@@ -171,7 +171,10 @@ setMethod(
           length = length, quick = quick,
           algo = algo, classOptions = classOptions
         ) # don't include object@data -- these are volatile
-        forDig <- list(out, dig)
+        ## which band of which file each layer reads, unless the layers are every band of each
+        ## file in order (then nothing is added, so those digests are unchanged)
+        layerBands <- .spatRasterLayerBands(object)
+        forDig <- if (is.null(layerBands)) list(out, dig) else list(out, dig, layerBands)
       } else {
         warns <- withCallingHandlers(forDig <- terra::wrap(object),
                                      warning = function(w) {
@@ -216,6 +219,29 @@ setMethod(
     return(out)
   }
 )
+
+# Which band of which source file each layer of a file-backed SpatRaster reads, as
+# list(source = <index of the layer's file among the files, in order of first use>,
+# band = <band in that file>), or NULL when the layers are every band of each file, in order.
+# The files' contents, the dimensions and the layer names are digested already, but not this:
+# two subsets of one file (terra::subset(r, c(1, 1, 2)) and terra::subset(r, c(2, 2, 1)))
+# given the same names digested the same, so a cached call returned one's result for the
+# other. NULL keeps the digest of an ordinary (whole-file) raster as it was, so existing
+# cache entries stay valid. A file terra cannot open counts as not whole.
+.spatRasterLayerBands <- function(object) {
+  sb <- tryCatch(terra::sources(object, bands = TRUE), error = function(e) NULL)
+  if (is.null(sb)) return(NULL) # a terra without `bands =`: digest as before
+  src <- as.character(sb$source)
+  files <- unique(src[nzchar(src)])
+  if (!length(files)) return(NULL)
+  whole <- tryCatch({
+    full <- terra::sources(terra::rast(files), bands = TRUE)
+    identical(src, as.character(full$source)) &&
+      identical(as.integer(sb$bands), as.integer(full$bands))
+  }, error = function(e) FALSE)
+  if (whole) return(NULL)
+  list(source = match(src, files), band = as.integer(sb$bands))
+}
 
 # Platform-stable digest representation of a SpatVector. Used by .robustDigest()
 # when the digest version (.digestVersion()) is >= 4. The previous
