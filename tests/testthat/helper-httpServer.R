@@ -7,8 +7,16 @@
 ## function that stops the server.
 ## The first `expiredFirst` GETs are answered `618 jwt:expired`, as GitHub does when a signed
 ## release-asset redirect has expired.
+## With `cutAt > 0`, every GET sends at most `cutAt` bytes of its body, waits a second (so the
+## client has read them) and closes the connection, as a server that ends each transfer at a
+## fixed byte count. `ranges = "honour"` advertises
+## `Accept-Ranges: bytes` and answers `Range: bytes=N-` with 206 and the tail; `"ignore"`
+## advertises it but answers every GET with 200 and the whole body; `"none"` does neither.
+## Each request line is appended to `<dir>/requests.log` (method, path, Range header).
 startTestHttpServer <- function(body, name = "file.bin", dropFirst = 0L, expiredFirst = 0L, etag = '"abc123"',
+                                cutAt = 0, ranges = c("none", "honour", "ignore"),
                                 dir = tempfile("httpServer")) {
+  ranges <- match.arg(ranges)
   dir.create(dir, recursive = TRUE, showWarnings = FALSE)
   bodyFile <- file.path(dir, "body.bin")
   portFile <- file.path(dir, "port.txt")
@@ -47,14 +55,30 @@ startTestHttpServer <- function(body, name = "file.bin", dropFirst = 0L, expired
     '      close(con); next',
     '    }',
     '  }',
-    '  hdr <- paste0("HTTP/1.1 200 OK\\r\\nContent-Type: application/octet-stream\\r\\n",',
-    '                "Content-Length: ", length(body), "\\r\\n",',
+    '  rng <- sub("\\r$", "", grep("^range:", req, ignore.case = TRUE, value = TRUE))',
+    paste0('  cat(parts[1], parts[2], if (length(rng)) rng[1] else "", "\\n", file = "',
+           file.path(dir, "requests.log"), '", append = TRUE)'),
+    '  from <- 0',
+    sprintf('  if (identical("%s", "honour") && length(rng))', ranges),
+    '    from <- as.numeric(sub("^range:\\\\s*bytes=([0-9]+)-.*$", "\\\\1", rng[1], ignore.case = TRUE))',
+    '  slice <- if (from > 0) body[-seq_len(from)] else body',
+    '  hdr <- paste0(if (from > 0) "HTTP/1.1 206 Partial Content\\r\\n" else "HTTP/1.1 200 OK\\r\\n",',
+    '                "Content-Type: application/octet-stream\\r\\n",',
+    sprintf('                if (identical("%s", "none")) "" else "Accept-Ranges: bytes\\r\\n",', ranges),
+    '                if (from > 0) paste0("Content-Range: bytes ", format(from, scientific = FALSE), "-",',
+    '                                     length(body) - 1, "/", length(body), "\\r\\n"),',
+    '                "Content-Length: ", length(slice), "\\r\\n",',
     sprintf('                "ETag: %s\\r\\nConnection: close\\r\\n\\r\\n")', gsub('"', '\\\\"', etag)),
     '  writeBin(charToRaw(hdr), con)',
     '  if (identical(parts[1], "GET")) {',
     '    gets <- gets + 1L',
-    sprintf('    writeBin(if (gets <= %dL) body[seq_len(length(body) %%/%% 3)] else body, con)',
-            as.integer(dropFirst)),
+    sprintf('    if (gets <= %dL) slice <- slice[seq_len(length(body) %%/%% 3)]', as.integer(dropFirst)),
+    sprintf('    cut <- %s > 0 && length(slice) > %s', format(cutAt, scientific = FALSE),
+            format(cutAt, scientific = FALSE)),
+    sprintf('    if (cut) slice <- slice[seq_len(%s)]', format(cutAt, scientific = FALSE)),
+    '    writeBin(slice, con)',
+    ## let the client read what was sent before the connection closes, as over a real network
+    '    if (cut) { flush(con); Sys.sleep(1) }',
     '  }',
     '  flush(con); close(con)',
     '}'
@@ -65,6 +89,6 @@ startTestHttpServer <- function(body, name = "file.bin", dropFirst = 0L, expired
   while (!file.exists(portFile) && Sys.time() < deadline) Sys.sleep(0.1)
   if (!file.exists(portFile)) testthat::skip("test HTTP server did not start")
   base <- paste0("http://127.0.0.1:", readLines(portFile))
-  list(url = paste0(base, "/", name),
+  list(url = paste0(base, "/", name), requests = file.path(dir, "requests.log"),
        stop = function() try(suppressWarnings(readLines(paste0(base, "/quit"))), silent = TRUE))
 }
