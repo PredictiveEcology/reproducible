@@ -452,6 +452,44 @@ CacheGeo <- function(..., ledger, area, compute, match = .cacheGeoMatches, toler
                          tolerance = tolerance)$domainExisted
 }
 
+#' List the files of a Google Drive folder, with or without a Google login
+#'
+#' The files of a Google Drive folder (e.g. the folder of a [CacheGeoLedger()]'s ledgers), as `name` and
+#' `modifiedTime`. A folder shared "Anyone with the link" is listed with no Google login, as
+#' [CacheGeoRead()] reads a file of it: a loaded token, else a configured identity, else anonymous.
+#' With `destinationPath` each listing is saved there, so a run with no internet (a compute node) gets
+#' the same files. The listing is not recursive: files in a subfolder are not listed.
+#'
+#' @param remote The Google Drive folder: a URL, an id or a `dribble`.
+#' @param destinationPath A local folder in which to save the listing (hidden file
+#'   `.ledgerListing_<folder id>.rds`), or `NULL` to save nothing and have no offline fallback.
+#' @param verbose Passed on to the Google login messages.
+#' @return A `data.frame` with the character columns `name` and `modifiedTime` (as Google Drive gives it, an ISO
+#'   time that sorts as text). When Google Drive cannot be reached ([isConnectionError()]) and a listing was saved
+#'   in `destinationPath`, that listing, with a message. Any other error is raised.
+#' @export
+CacheGeoLs <- function(remote, destinationPath = NULL, verbose = getOption("reproducible.verbose", 1)) {
+  ledger <- CacheGeoLedger(".ledgerListing", remote = remote, remoteType = "drive",
+                           destinationPath = if (is.null(destinationPath)) "." else destinationPath)
+  saved <- if (!is.null(destinationPath))
+    file.path(destinationPath, paste0(".ledgerListing_", googledrive::as_id(ledger$remote), ".rds"))
+  tryCatch(.geoWithRemote(ledger, verbose = verbose, expr = {
+    files <- driveLs(.geoDriveFolder(ledger, create = FALSE), verbose = 0)
+    files <- data.frame(name = files$name,
+                        modifiedTime = vapply(files$drive_resource, `[[`, character(1), "modifiedTime"))
+    if (!is.null(saved)) {
+      dir.create(destinationPath, recursive = TRUE, showWarnings = FALSE)
+      saveViaTemp(files, saved)
+    }
+    files
+  }), error = function(e) {
+    if (!isConnectionError(e) || is.null(saved) || !file.exists(saved)) stop(e)
+    messagePreProcess("CacheGeoLs(): Google Drive cannot be reached; using the file list saved ",
+                      file.mtime(saved), verbose = verbose)
+    readRDS(saved)
+  })
+}
+
 ## ---- remotes -----------------------------------------------------------------------------------
 
 ## Google Drive reads need no login for a file shared "Anyone with the link"; googledrive is left

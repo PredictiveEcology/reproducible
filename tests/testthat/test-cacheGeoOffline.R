@@ -200,3 +200,55 @@ test_that("with no Google credentials a read uses the local copy and a write is 
   expect_true("P4" %in% readRDS(file.path(dPath, "toy.rds"))$polygonID)
   expect_false("P4" %in% readRDS(file.path(remote, "toy.rds"))$polygonID)
 })
+
+## ---- CacheGeoLs(): a Drive folder listing, with no login and offline ------------------------------
+
+fakeListing <- function() {
+  dr <- list(list(modifiedTime = "2026-11-18T10:00:00.000Z"), list(modifiedTime = "2026-11-19T10:00:00.000Z"))
+  data.frame(name = c("a.rds", "b.rds"), id = c("1", "2"))[, "name", drop = FALSE] |>
+    transform(drive_resource = I(dr))
+}
+
+test_that("CacheGeoLs() returns name and modifiedTime, saves the listing, and authenticates as ledger reads do", {
+  skip_if_not_installed("googledrive")
+  testInit()
+  dPath <- checkPath(tempfile("local"), create = TRUE)
+  auth <- character()
+  local_mocked_bindings(
+    .gdrivePrepareAuth = function(...) { auth <<- c(auth, "prepare"); "anon" },
+    .gdriveRestoreAuth = function(...) { auth <<- c(auth, "restore"); NULL },
+    .geoDriveFolder = function(ledger, create) "folder",
+    driveLs = function(...) fakeListing(),
+    .package = "reproducible")
+  files <- CacheGeoLs("fakeFolderId", destinationPath = dPath, verbose = 0)
+  expect_identical(auth, c("prepare", "restore"))
+  expect_identical(names(files), c("name", "modifiedTime"))
+  expect_identical(files$name, c("a.rds", "b.rds"))
+  expect_identical(files$modifiedTime, c("2026-11-18T10:00:00.000Z", "2026-11-19T10:00:00.000Z"))
+  expect_identical(readRDS(file.path(dPath, ".ledgerListing_fakeFolderId.rds")), files)
+})
+
+test_that("CacheGeoLs() uses the saved listing when Google Drive cannot be reached, and raises other errors", {
+  skip_if_not_installed("googledrive")
+  testInit()
+  dPath <- checkPath(tempfile("local"), create = TRUE)
+  online <- TRUE
+  local_mocked_bindings(
+    .gdrivePrepareAuth = function(...) "anon", .gdriveRestoreAuth = function(...) NULL,
+    .geoDriveFolder = function(ledger, create) "folder",
+    driveLs = function(...) if (online) fakeListing() else stop("Couldn't resolve host name [www.googleapis.com]"),
+    .package = "reproducible")
+  ## offline with nowhere to save: the error is raised
+  online <- FALSE
+  expect_error(CacheGeoLs("fakeFolderId", verbose = 0), "resolve host")
+  online <- TRUE
+  saved <- CacheGeoLs("fakeFolderId", destinationPath = dPath, verbose = 0)
+  online <- FALSE
+  expect_message(files <- CacheGeoLs("fakeFolderId", destinationPath = dPath, verbose = 1), "file list saved")
+  expect_identical(files, saved)
+  ## no saved listing for another folder: the error is raised
+  expect_error(CacheGeoLs("otherFolderId", destinationPath = dPath, verbose = 0), "resolve host")
+  ## an error that is not a connection failure is raised even with a saved listing
+  local_mocked_bindings(driveLs = function(...) stop("File not found (404)"), .package = "reproducible")
+  expect_error(CacheGeoLs("fakeFolderId", destinationPath = dPath, verbose = 0), "404")
+})

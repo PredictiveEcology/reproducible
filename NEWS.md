@@ -1,5 +1,9 @@
 # reproducible (development version)
 
+## New features
+
+* `CacheGeoLs()` lists the files of a Google Drive folder (`name`, `modifiedTime`) with the same Google login handling as `CacheGeoRead()`: a folder shared "Anyone with the link" is listed with no login. With `destinationPath` it saves each listing and, when Google Drive cannot be reached, returns the saved one. `test-cacheGeoOffline.R`.
+
 ## Bug fixes
 
 * A cache lock file that could not be opened (too many open files, or a file owned by another user) stopped the job instead of being retried, with filelock versions that word the error "Can't open lock file" (its main branch and the PredictiveEcology fork). `acquireLockFile()` matched only "Cannot open lock file". It now matches both. `test-fileTypeAndLock.R`.
