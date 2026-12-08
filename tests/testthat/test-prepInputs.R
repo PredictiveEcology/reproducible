@@ -2425,3 +2425,20 @@ test_that("a cache hit of a prepInputs with a long quoted-call fun prints its me
   expect_identical(lengths(regmatches(mess, gregexpr("Object to retrieve", mess))), 1L)
   expect_identical(lengths(regmatches(mess, gregexpr("Loaded!", mess))), 1L)
 })
+
+test_that("prepInputs accepts fun as a variable holding a function (#670)", {
+  testInit(opts = list(reproducible.inputPaths = NULL, reproducible.useCache = FALSE))
+  ## funCaptured became the function itself, and grepl() on it stopped with
+  ## "cannot coerce type 'closure' to vector of type 'character'"
+  write.csv(data.frame(a = 1:3), file.path(tmpdir, "a.csv"), row.names = FALSE)
+  f <- utils::read.csv
+  out <- prepInputs(targetFile = "a.csv", destinationPath = tmpdir, fun = f)
+  expect_identical(out$a, 1:3)
+
+  skip_if_not_installed("terra")
+  terra::writeRaster(terra::rast(nrows = 2, ncols = 2, vals = 1:4), file.path(tmpdir, "r.tif"))
+  g <- terra::rast
+  r <- prepInputs(targetFile = "r.tif", destinationPath = tmpdir, fun = g)
+  expect_true(inherits(r, "SpatRaster"))
+  expect_equal(as.vector(terra::values(r)), 1:4)
+})
