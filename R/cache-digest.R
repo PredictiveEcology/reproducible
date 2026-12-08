@@ -136,6 +136,9 @@ metadata_define_postEval <- function(metadata, cacheId, outputToSave, userTags,
     list(isTRUE(any(nchar(fns) > 0))) |> setNames(nm = .cacheTagsSecondGroup[3]),
     list(resultHash) |> setNames(nm = .cacheTagsSecondGroup[4]),
     list(format(elapsedTimeFUN, units = "secs")) |> setNames(nm = .cacheTagsSecondGroup[5]),
+    ## which reproducible wrote the entry, to spot entries from older versions (#390)
+    ## (read once in .onLoad, so a save costs no DESCRIPTION read)
+    list(.pkgEnv$reproducibleVersion) |> setNames(nm = .cacheTagsSecondGroup[6]),
     ## lets a hit from the other vector class know if the output followed its input
     if (!is.null(inputVectorClass)) list(inputVectorClass = inputVectorClass)
   )

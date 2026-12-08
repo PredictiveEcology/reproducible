@@ -3,6 +3,7 @@
 ## New features
 
 * `CacheGeoLs()` lists the files of a Google Drive folder (`name`, `modifiedTime`) with the same Google login handling as `CacheGeoRead()`: a folder shared "Anyone with the link" is listed with no login. It is a thin wrapper of the existing folder listing that keeps its answer, so with no internet it returns the listing last seen online (kept in the cache of `destinationPath`, if given). Folders are now listed in one place, `.gdriveLsFolder()`, which `listGoogleDriveFolder()` and the saved Drive metadata also use; a folder on a shared drive that the account is not a member of is therefore found by those too. `test-gdriveOfflineMetadata.R`.
+* Each new `Cache()` entry records the reproducible version that wrote it, as the tag `reproducibleVersion` (see `showCache()`), to help spot entries made by older versions (#390). The version is read once when the package loads, so saving costs nothing extra.
 
 ## Bug fixes
 
