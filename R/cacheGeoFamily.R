@@ -452,6 +452,30 @@ CacheGeo <- function(..., ledger, area, compute, match = .cacheGeoMatches, toler
                          tolerance = tolerance)$domainExisted
 }
 
+#' List the files of a Google Drive folder, with or without a Google login
+#'
+#' The files of a Google Drive folder (e.g. the folder of a [CacheGeoLedger()]'s ledgers), as `name` and
+#' `modifiedTime`. A folder shared "Anyone with the link" is listed with no Google login, as
+#' [CacheGeoRead()] reads a file of it: a loaded token, else a configured identity, else anonymous.
+#' Each listing is kept in the cache (in `destinationPath`, if given), so a run with no internet (a compute
+#' node) gets the listing last seen online; with none kept, the connection error is raised. The listing is
+#' not recursive: files in a subfolder are not listed.
+#'
+#' @param remote The Google Drive folder: a URL, an id or a `dribble`.
+#' @param destinationPath The local folder whose cache holds the listing, or `NULL` for the
+#'   `reproducible.cachePath` option.
+#' @param verbose Passed on to the Google login messages.
+#' @return A `data.frame` with the character columns `name` and `modifiedTime` (as Google Drive gives it, an ISO
+#'   time that sorts as text).
+#' @export
+CacheGeoLs <- function(remote, destinationPath = NULL, verbose = getOption("reproducible.verbose", 1)) {
+  ledger <- CacheGeoLedger(".ledgerListing", remote = remote, remoteType = "drive")
+  files <- .geoWithRemote(ledger, verbose = verbose, expr =
+    .gdriveMetadata(ledger$remote, ls = TRUE, cachePath = destinationPath, verbose = verbose))
+  data.frame(name = files$name,
+             modifiedTime = vapply(files$drive_resource, `[[`, character(1), "modifiedTime"))
+}
+
 ## ---- remotes -----------------------------------------------------------------------------------
 
 ## Google Drive reads need no login for a file shared "Anyone with the link"; googledrive is left

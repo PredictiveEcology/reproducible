@@ -247,3 +247,75 @@ test_that("the saved HEAD answer is rewritten only when the ETag, size or name c
   expect_identical(getRemoteMetadata(isGDurl = FALSE, url = url)$remoteHash, "etagB")
   expect_identical(saves$n, 1L)
 })
+
+## ---- CacheGeoLs() and the one folder-listing worker, .gdriveLsFolder() ---------------------------
+
+test_that("CacheGeoLs() lists a folder as name and modifiedTime, and offline gives the last listing seen online", {
+  skip_if_not_installed("googledrive")
+  testInit("googledrive", opts = offlineOpts)
+  dPath <- checkPath(tempfile("ledgers"), create = TRUE)
+  drive <- mockDrive()
+  files <- CacheGeoLs(folderUrl, destinationPath = dPath, verbose = 0)
+  expect_identical(names(files), c("name", "modifiedTime"))
+  expect_identical(files$name, "file.rds")
+  expect_identical(files$modifiedTime, "2026-01-01T00:00:00Z")
+  ## the listing is kept in destinationPath's cache (not in the reproducible.cachePath option), and the id,
+  ## not the URL, is the key
+  expect_gt(NROW(showCache(dPath, verbose = 0)), 0L)
+  drive$offline <- TRUE
+  expect_message(off <- CacheGeoLs(fileId, destinationPath = dPath, verbose = 1), "cannot be reached")
+  expect_identical(off, files)
+  ## nothing kept for another folder, or for no destinationPath: the connection error is raised
+  expect_error(CacheGeoLs("1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", destinationPath = dPath, verbose = 0), "resolve host")
+  expect_error(CacheGeoLs(fileId, destinationPath = checkPath(tempfile("other"), create = TRUE), verbose = 0),
+               "resolve host")
+  ## any other error is raised as it is, even with a listing kept
+  drive$offline <- FALSE
+  drive$error <- "File not found (404)"
+  expect_error(CacheGeoLs(fileId, destinationPath = dPath, verbose = 0), "File not found")
+})
+
+test_that("CacheGeoLs() prepares and restores the Google login as a ledger read does", {
+  skip_if_not_installed("googledrive")
+  testInit("googledrive", opts = offlineOpts)
+  dPath <- checkPath(tempfile("ledgers"), create = TRUE)
+  mockDrive()
+  auth <- character()
+  local_mocked_bindings(
+    .gdrivePrepareAuth = function(...) { auth <<- c(auth, "prepare"); "anon" },
+    .gdriveRestoreAuth = function(...) { auth <<- c(auth, "restore"); NULL },
+    .package = "reproducible")
+  CacheGeoLs(folderUrl, destinationPath = dPath, verbose = 0)
+  expect_identical(auth, c("prepare", "restore"))
+})
+
+test_that("a cachePath for the saved Drive answer changes neither the key nor where the default is read", {
+  skip_if_not_installed("googledrive")
+  testInit("googledrive", opts = offlineOpts)
+  withr::local_options(reproducible.cachePath = tmpCache)
+  drive <- mockDrive()
+  .gdriveMetadata(fileId, ls = TRUE, verbose = 0) # saved under the option's path
+  before <- unique(showCache(tmpCache, verbose = 0)$cacheId)
+  .gdriveMetadata(fileId, ls = TRUE, cachePath = tmpCache, verbose = 0) # the same path given: the same entry
+  expect_identical(unique(showCache(tmpCache, verbose = 0)$cacheId), before)
+  drive$offline <- TRUE
+  expect_message(.gdriveMetadata(fileId, ls = TRUE, cachePath = tmpCache, verbose = 1), "cannot be reached")
+})
+
+test_that(".gdriveMetadataOnline(ls = TRUE) and listGoogleDriveFolder() list through .gdriveLsFolder()", {
+  skip_if_not_installed("googledrive")
+  testInit("googledrive", opts = offlineOpts)
+  withr::local_options(reproducible.urlRemap = NULL)
+  asked <- list()
+  local_mocked_bindings(
+    .gdriveLsFolder = function(url, shared_drive = NULL) {
+      asked[[length(asked) + 1L]] <<- list(url = as.character(url), shared_drive = shared_drive)
+      fakeDribble()
+    }, .package = "reproducible")
+  expect_identical(.gdriveMetadataOnline(fileId, shared_drive = "sd", ls = TRUE), fakeDribble())
+  out <- listGoogleDriveFolder(folderUrl, verbose = 0)
+  expect_identical(out$name, "file.rds")
+  expect_identical(out$id, fileId)
+  expect_identical(asked[[1]], list(url = fileId, shared_drive = "sd"))
+  expect_identical(asked[[2]]$url, folderUrl)
+})
