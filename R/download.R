@@ -649,12 +649,12 @@ dlGoogle <- function(url, archive = NULL, targetFile = NULL,
 # `ls = TRUE`). Drive is asked every time it can be reached -- the md5Checksum in the answer is
 # what tells a changed remote file -- and the answer is kept, keyed on the id (and shared_drive),
 # so that when Drive cannot be reached the answer last seen online is returned; see .remoteMetadata().
-.gdriveMetadata <- function(id, shared_drive = NULL, ls = FALSE,
+.gdriveMetadata <- function(id, shared_drive = NULL, ls = FALSE, cachePath = NULL,
                             verbose = getOption("reproducible.verbose", 1)) {
   id <- as.character(googledrive::as_id(id)) # a URL and its id share the saved answer
   .remoteMetadata(function() .gdriveMetadataOnline(id, shared_drive, ls),
                   .gdriveMetadataSaved, id, shared_drive, ls, identity = .gdriveMetadataIdentity,
-                  what = "Google Drive", label = id, verbose = verbose)
+                  what = "Google Drive", label = id, cachePath = cachePath, verbose = verbose)
 }
 
 # Ask a remote for metadata and keep the answer so the lookup still works with no internet (a
@@ -669,12 +669,14 @@ dlGoogle <- function(url, archive = NULL, targetFile = NULL,
 # save and the entry's lock (which parallel jobs queue behind). When the remote cannot be reached
 # (see isConnectionError()) the saved answer is returned, with a message naming `what` (the remote)
 # and `label` (the thing asked about). With nothing saved for the key, or an error that is not a
-# connection failure, the error is raised.
-.remoteMetadata <- function(ask, store, ..., identity = base::identity, what, label,
+# connection failure, the error is raised. The answer is saved in `cachePath` (`NULL`: the
+# `reproducible.cachePath` option, as for Cache()); the path is not part of the key.
+.remoteMetadata <- function(ask, store, ..., identity = base::identity, what, label, cachePath = NULL,
                             verbose = getOption("reproducible.verbose", 1)) {
   storeName <- deparse(substitute(store)) # the entry's `function` tag; not part of the key
   saved <- tryCatch(
-    list(value = Cache(store, ..., omitArgs = "answer", verbose = FALSE, .functionName = storeName)),
+    list(value = Cache(store, ..., omitArgs = "answer", cachePath = cachePath, verbose = FALSE,
+          .functionName = storeName)),
     error = function(e) NULL)
   online <- tryCatch(list(value = ask()), error = function(e) e)
   if (inherits(online, "error")) {
@@ -687,7 +689,7 @@ dlGoogle <- function(url, archive = NULL, targetFile = NULL,
   ## the function, so this cannot wrap the remote call itself (a failed call would clear it).
   if (is.null(saved) || !identical(identity(saved$value), identity(online$value)))
     Cache(store, ..., answer = online$value, omitArgs = "answer",
-          useCache = "overwrite", verbose = FALSE, .functionName = storeName)
+          useCache = "overwrite", cachePath = cachePath, verbose = FALSE, .functionName = storeName)
   online$value
 }
 
@@ -709,7 +711,7 @@ dlGoogle <- function(url, archive = NULL, targetFile = NULL,
 
 .gdriveMetadataOnline <- function(id, shared_drive = NULL, ls = FALSE) {
   id <- googledrive::as_id(id)
-  if (isTRUE(ls)) return(.gdriveRetry(googledrive::drive_ls(id, shared_drive = shared_drive)))
+  if (isTRUE(ls)) return(.gdriveLsFolder(id, shared_drive))
   if (packageVersion("googledrive") < "2.0.0") {
     .gdriveRetry(googledrive::drive_get(id, team_drive = shared_drive))
   } else {
@@ -1285,8 +1287,7 @@ listGoogleDriveFolder <- function(url, pattern = NULL,
     out <- data.table::data.table(name = bf$name, id = NA_character_, url = bf$url)
   } else {
     .requireNamespace("googledrive", stopOnFALSE = TRUE)
-    d <- as.data.table(.gdriveRetry(googledrive::with_drive_quiet(
-      googledrive::drive_ls(googledrive::as_id(url)))))
+    d <- as.data.table(googledrive::with_drive_quiet(.gdriveLsFolder(url)))
     out <- data.table::data.table(
       name = d$name, id = d$id,
       url = paste0("https://drive.google.com/file/d/", d$id))
@@ -2199,9 +2200,11 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 # through that drive, which fails ("Shared drive not found") for an account that can open the
 # folder but is not a member of the drive. A search of every drive the account can see then
 # finds the folder's files; if that fails too, drive_ls()'s error is the one raised.
-.gdriveLsFolder <- function(url) {
+# The one place a folder is listed (.gdriveMetadataOnline(), listGoogleDriveFolder()); `shared_drive`
+# is passed to drive_ls().
+.gdriveLsFolder <- function(url, shared_drive = NULL) {
   id <- googledrive::as_id(url)
-  tryCatch(.gdriveRetry(googledrive::drive_ls(id)), error = function(e) {
+  tryCatch(.gdriveRetry(googledrive::drive_ls(id, shared_drive = shared_drive)), error = function(e) {
     found <- tryCatch(
       .gdriveRetry(googledrive::drive_find(q = sprintf("'%s' in parents", id), corpus = "allDrives")),
       error = function(e2) NULL

@@ -13,20 +13,20 @@ CacheGeoLs(
 \arguments{
 \item{remote}{The Google Drive folder: a URL, an id or a \code{dribble}.}
 
-\item{destinationPath}{A local folder in which to save the listing (hidden file
-\verb{.ledgerListing_<folder id>.rds}), or \code{NULL} to save nothing and have no offline fallback.}
+\item{destinationPath}{The local folder whose cache holds the listing, or \code{NULL} for the
+\code{reproducible.cachePath} option.}
 
 \item{verbose}{Passed on to the Google login messages.}
 }
 \value{
 A \code{data.frame} with the character columns \code{name} and \code{modifiedTime} (as Google Drive gives it, an ISO
-time that sorts as text). When Google Drive cannot be reached (\code{\link[=isConnectionError]{isConnectionError()}}) and a listing was saved
-in \code{destinationPath}, that listing, with a message. Any other error is raised.
+time that sorts as text).
 }
 \description{
 The files of a Google Drive folder (e.g. the folder of a \code{\link[=CacheGeoLedger]{CacheGeoLedger()}}'s ledgers), as \code{name} and
 \code{modifiedTime}. A folder shared "Anyone with the link" is listed with no Google login, as
 \code{\link[=CacheGeoRead]{CacheGeoRead()}} reads a file of it: a loaded token, else a configured identity, else anonymous.
-With \code{destinationPath} each listing is saved there, so a run with no internet (a compute node) gets
-the same files. The listing is not recursive: files in a subfolder are not listed.
+Each listing is kept in the cache (in \code{destinationPath}, if given), so a run with no internet (a compute
+node) gets the listing last seen online; with none kept, the connection error is raised. The listing is
+not recursive: files in a subfolder are not listed.
 }
