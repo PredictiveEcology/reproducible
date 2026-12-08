@@ -486,7 +486,25 @@ dbConnectAll <- function(drv = getDrv(getOption("reproducible.drv", NULL)),
     messageCache("There is no Cache at this location", verbose = verbose)
     return(invisible(NULL))
   }
+  .sqlitePragmas(conn)
   conn
+}
+
+## PRAGMA is SQLite-specific syntax. `reproducible.drv`/`reproducible.conn` accept any DBI backend
+## (RPostgres is the documented other one), and those error on PRAGMA, so gate on the connection
+## actually being SQLite. Also skips safely when dbConnectAll() failed and returned NULL.
+## Every connection waits for a busy database. WAL mode is stored in the database file, so it is
+## switched on only if the database is not in it: the switch needs an exclusive database lock,
+## which several processes opening the cache at once (they share the entry's lock) would contend
+## for. If a concurrent process holds the database during the one switch, "database is locked" is
+## left for the next connection to settle; any other error is raised.
+.sqlitePragmas <- function(conn) {
+  if (!is(conn, "SQLiteConnection")) return(invisible(conn))
+  DBI::dbExecute(conn, "PRAGMA busy_timeout=5000;")
+  if (!identical(tolower(DBI::dbGetQuery(conn, "PRAGMA journal_mode;")[[1]]), "wal"))
+    tryCatch(DBI::dbGetQuery(conn, "PRAGMA journal_mode=WAL;"),
+             error = function(e) if (!grepl("database is locked", conditionMessage(e), fixed = TRUE)) stop(e))
+  invisible(conn)
 }
 
 .emptyCacheTable <- data.table::data.table(
