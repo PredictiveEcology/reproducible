@@ -1056,10 +1056,7 @@ unmakeMemoisable.default <- function(x) {
 #'
 #' @export
 #' @rdname dotWrap
-.wrap <- function(obj, filebackedPath = getOption("reproducible.cachePath"), preDigest,  drv = getDrv(getOption("reproducible.drv", NULL)),
-                  conn = getOption("reproducible.conn", NULL),
-                  verbose = getOption("reproducible.verbose"), outputObjects  = NULL,
-                  cacheId = NULL, ..., cachePath) {
+.wrap <- function(obj, ...) {
   UseMethod(".wrap")
 }
 
@@ -1289,9 +1286,7 @@ unmakeMemoisable.default <- function(x) {
 #' @param cacheId Used strictly for messaging. This should be the cacheId of the object being recovered.
 #'   Default is `NULL`.
 #' @rdname dotWrap
-.unwrap <- function(obj, filebackedPath = getOption("reproducible.cachePath"), cacheId = NULL,
-                    drv = getDrv(getOption("reproducible.drv", NULL)),
-                    conn = getOption("reproducible.conn", NULL), ..., cachePath) {
+.unwrap <- function(obj, ...) {
   UseMethod(".unwrap")
 }
 
