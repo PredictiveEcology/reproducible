@@ -577,7 +577,14 @@ maskTo <- function(from, maskTo, # touches = FALSE,
         }
 
         # New to deal with case where `maskTo` is a SpatRaster
-        if (.isGridded(maskTo)) {
+        # A raster on the same grid as `from` (as after `projectTo` in `postProcessTo`) masks
+        # it directly, in one pass. Turning it into polygons first took 10 s on 100 million cells.
+        sameGrid <- .isGridded(maskTo) && .isSpatRaster(from) &&
+          isTRUE(terra::compareGeom(from, maskTo, lyrs = FALSE, crs = TRUE, ext = TRUE,
+                                    rowcol = TRUE, res = TRUE, stopOnError = FALSE))
+        if (sameGrid) {
+          maskTo <- maskTo[[1]] # in case it is a multilayer stack; take first
+        } else if (.isGridded(maskTo)) {
           maskToTmp <- !is.na(maskTo)[[1]] # the [[1]] is in case it is a multilayer stack; take first
 
           # Memory safe alternative to maskToTmp[maskToTmp[] == 0] <- NA
@@ -683,7 +690,11 @@ maskTo <- function(from, maskTo, # touches = FALSE,
                   if (terra::ext(maskTo) > terra::ext(from)) {
                     maskTo <- terra::crop(maskTo, from)
                   }
-                  terra::mask(from, maskTo, overwrite = overwrite)
+                  dotArgs <- intersect(...names(), setdiff(c(writeRasterArgs, maskArgs), "touches"))
+                  if (length(dotArgs)) {
+                    dotArgs <- list(...)[dotArgs]
+                  }
+                  do.call(terra::mask, append(list(from, maskTo, overwrite = overwrite), dotArgs))
                 } else {
                   if (.isSF(maskTo) || isSpatial(maskTo)) {
                     maskTo <- terra::vect(maskTo) # alternative is stars, and that is not Suggests

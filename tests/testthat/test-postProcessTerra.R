@@ -498,3 +498,24 @@ test_that("testing terra", {
   }
 })
 
+
+test_that("maskTo with a raster on the same grid masks directly, and passes mask arguments", {
+  skip_if_not_installed("terra")
+  from <- terra::rast(nrows = 10, ncols = 10, xmin = 0, xmax = 10, ymin = 0, ymax = 10,
+                      crs = "EPSG:3005", vals = 1:100)
+  m <- terra::rast(from, vals = 1)
+  m[1:30] <- NA
+  m2 <- c(m, terra::rast(m, vals = NA)) # only the first layer is used
+  out <- maskTo(from, m2, verbose = -2)
+  expect_true(terra::compareGeom(out, from, stopOnError = FALSE))
+  expect_identical(which(is.na(terra::values(out)[, 1])), 1:30)
+  expect_identical(terra::values(out)[31:100, 1], 31:100)
+
+  out <- maskTo(from, m, inverse = TRUE, verbose = -2)
+  expect_identical(which(!is.na(terra::values(out)[, 1])), 1:30)
+
+  # a mask on a different grid still works (through polygons)
+  mCoarse <- terra::aggregate(m, 2)
+  out <- maskTo(from, mCoarse, verbose = -2)
+  expect_identical(which(is.na(terra::values(out)[, 1])), c(1:40))
+})
