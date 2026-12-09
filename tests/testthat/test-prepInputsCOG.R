@@ -69,6 +69,37 @@ test_that("prepInputsCOG stops when `to` does not overlap the remote raster", {
   expect_error(prepInputsCOG(templateURL, cropTo = africa), .message$cogNoOverlapTxt, fixed = TRUE)
 })
 
+test_that("a point `to` inside the remote raster is not taken as no overlap", {
+  ## terra::intersect() returns NULL for a zero-area extent, which stopped this
+  skip_on_cran()
+  testInit("terra", needInternet = TRUE, verbose = FALSE)
+  if (is.null(tryCatch(terra::rast(paste0("/vsicurl/", templateURL)), error = function(e) NULL)))
+    skip("the remote COG cannot be opened from here (transient upstream error)")
+  pt <- terra::vect(matrix(c(-121.975, 50.975), ncol = 2), crs = "EPSG:4326")
+  expect_no_error(suppressMessages(prepInputsCOG(templateURL, cropTo = pt)))
+})
+
+test_that(".projectedExtent covers every cell, a pole inside `to`, and refuses a global `to`", {
+  skip_if_not_installed("terra")
+  cornersExt <- function(r, crs) { # project every cell corner: the exact answer
+    e <- as.vector(terra::ext(r))
+    xy <- as.matrix(expand.grid(seq(e[1], e[2], length.out = terra::ncol(r) + 1),
+                                seq(e[3], e[4], length.out = terra::nrow(r) + 1)))
+    as.vector(terra::ext(terra::project(xy, terra::crs(r), crs)))
+  }
+  covers <- function(a, b) a[1] <= b[1] && a[2] >= b[2] && a[3] <= b[3] && a[4] >= b[4]
+  ## curved edges: lon/lat into Canada's Lambert conformal conic
+  r <- terra::rast(xmin = -170, xmax = -40, ymin = 35, ymax = 85, resolution = 0.5, crs = "EPSG:4326")
+  expect_true(covers(as.vector(.projectedExtent(r, "EPSG:3978")), cornersExt(r, "EPSG:3978")))
+  ## the North Pole inside `to`: the edges alone reach only 71.7 degrees north
+  polar <- terra::rast(xmin = -2e6, xmax = 2e6, ymin = -2e6, ymax = 2e6, resolution = 20000, crs = "EPSG:3413")
+  e <- unname(as.vector(.projectedExtent(polar, "EPSG:4326")))
+  expect_equal(e[c(1, 2, 4)], c(-180, 180, 90), tolerance = 1e-6)
+  ## the whole globe has no extent in a conic projection: error, so the caller falls back
+  world <- terra::rast(xmin = -180, xmax = 180, ymin = -90, ymax = 90, resolution = 1, crs = "EPSG:4326")
+  expect_error(.projectedExtent(world, "EPSG:3978"), "no position")
+})
+
 test_that("prepInputs COG fast-path works with cropTo/maskTo (stays in native CRS)", {
   skip_on_cran()
   testInit("terra", needInternet = TRUE, verbose = FALSE)
