@@ -183,6 +183,8 @@ A \code{targetFile} that is not \code{.rds} is written as \code{.rds}.
 
 \examples{
 \dontshow{if (requireNamespace("sf", quietly = TRUE) && requireNamespace("terra", quietly = TRUE)) withAutoprint(\{ # examplesIf}
+\donttest{
+# (in donttest only because loading sf and terra takes about 4 s on a first use)
 square <- function(id, x0, x1) {
   box <- sf::st_polygon(list(rbind(c(x0, 0), c(x1, 0), c(x1, 10), c(x0, 10), c(x0, 0))))
   out <- sf::st_sf(polygonID = id, geometry = sf::st_sfc(box, crs = 32618))
@@ -204,5 +206,6 @@ CacheGeoRead(led, area, match = "covers")$polygonID
 area2 <- sf::st_as_sf(sf::st_sfc(sf::st_point(c(25, 5)), crs = 32618) |> sf::st_buffer(2))
 rows <- CacheGeo(led, area2, compute = function(area) square("C", 20, 30))
 rows$polygonID
+}
 \dontshow{\}) # examplesIf}
 }
