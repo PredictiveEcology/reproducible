@@ -91,8 +91,13 @@ prepInputsCOG <- function(url,
   cog_crs <- tryCatch(terra::crs(r_meta), error = function(e) NA_character_)
   if (is.na(cog_crs) || !nzchar(cog_crs))
     return(fallBack("the remote file has no CRS"))
+  # Only the extent of `to` is needed; for a raster, see .projectedExtent()
   to_reproj <- tryCatch(
-    postProcessTo(to_obj, to = cog_crs, verbose = verbose - 2),
+    if (.isGridded(to_obj)) {
+      .projectedExtent(to_obj, cog_crs)
+    } else {
+      postProcessTo(to_obj, to = cog_crs, verbose = verbose - 2)
+    },
     error = function(e) NULL
   )
   if (is.null(to_reproj))
@@ -102,7 +107,10 @@ prepInputsCOG <- function(url,
     return(fallBack("`to` has no extent"))
   # A `to` outside the file would otherwise fall back to downloading all of it, only to crop
   # it to nothing afterwards
-  if (is.null(terra::intersect(terra::ext(r_meta), to_ext)))
+  # (compared directly: terra::intersect() is NULL for a zero-area `to`, such as a point, too)
+  e1 <- as.vector(terra::ext(r_meta))
+  e2 <- as.vector(to_ext)
+  if (e2[1] >= e1[2] || e2[2] <= e1[1] || e2[3] >= e1[4] || e2[4] <= e1[3])
     stop(.message$cogNoOverlap(url))
 
   # ---- Window-crop: GDAL fetches only tile blocks intersecting to_ext ------
@@ -129,4 +137,24 @@ prepInputsCOG <- function(url,
   )
 
   r_windowed
+}
+
+# The extent, in `crs`, of the raster `r`, for choosing the window to read. Projecting every
+# cell of a 100-million-cell `r` took 7 s. Instead this projects one point per pixel corner
+# along each edge, so no edge cell is missed however the edges bend, and joins GDAL's own
+# estimate for the geometry (no values), which also samples inside `r` and so catches a pole
+# inside it. Under 0.1 s. Errors if an edge point has no position in `crs` (e.g. a global `r`
+# into a conic projection), so the caller falls back to a full download.
+.projectedExtent <- function(r, crs) {
+  r <- terra::rast(r)
+  e <- as.vector(terra::ext(r))
+  xs <- seq(e[1], e[2], length.out = terra::ncol(r) + 1)
+  ys <- seq(e[3], e[4], length.out = terra::nrow(r) + 1)
+  # GDAL warns for each point outside the projection's domain; those are caught just below
+  pts <- suppressWarnings(
+    terra::project(rbind(cbind(xs, e[3]), cbind(xs, e[4]), cbind(e[1], ys), cbind(e[2], ys)),
+                   terra::crs(r), crs))
+  if (!all(is.finite(pts)))
+    stop("`to` has edge points with no position in the remote file's CRS")
+  terra::union(terra::ext(pts), terra::ext(terra::project(r, crs)))
 }
