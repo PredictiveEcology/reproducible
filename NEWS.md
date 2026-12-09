@@ -7,6 +7,10 @@
 
 ## Bug fixes
 
+* A download sends a user agent the user set (`options(reproducible.useragent = )`) on every try, and through the
+  `download.file()` fallback. Before, only the first try sent it, so a site that needs it (NRCan's download host
+  answers 403 to a `.tif` without a browser user agent) refused every retry. The package default is still sent on
+  the first try only.
 * `postProcessTo()` and the other `*To()` functions rejected a CRS given as the WKT of WGS 84 or any projection on it (UTM zones, EPSG:3413, EPSG:3857), or as an upper-case `"EPSG:32610"`, with "to must be a Raster*, Spat*, sf or Spatial object". Such WKT names its datum `ENSEMBLE`, not `DATUM`. One effect: `prepInputs()` with a vector `to` and a remote GeoTiff in such a CRS (e.g. Sentinel or Landsat) always downloaded the whole file instead of the tiles it needed. Also, the windowed read of a remote GeoTiff now asks for HTTP/2 only over https (`GDAL_HTTP_VERSION = "2TLS"`), as some proxies mishandle the upgrade on plain http. `test-postProcessTo-crs.R`.
 * A `Cache()`d call given a subset of a file-backed `SpatRaster` could return the result for another subset of the same file. `.robustDigest()` digested the files, the dimensions and the layer names, but not which band of its file each layer reads, so `terra::subset(r, c(1, 1, 2))` and `terra::subset(r, c(2, 2, 1))` with the same names had the same digest; canClimateData's hindcast runs, which resample historical years, all got the first run's years from a shared cache. The digest now includes which band of which file each layer reads, unless the layers are every band of each file in order: digests of whole-file rasters are unchanged, so existing cache entries stay valid. `test-robustDigest.R`.
 * A cache lock file that could not be opened (too many open files, or a file owned by another user) stopped the job instead of being retried, with filelock versions that word the error "Can't open lock file" (its main branch and the PredictiveEcology fork). `acquireLockFile()` matched only "Cannot open lock file". It now matches both. `test-fileTypeAndLock.R`.

@@ -1479,8 +1479,9 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
         is_transient = function(resp) httr2::resp_status(resp) %in% c(429L, 503L, 618L),
         backoff = function(i) i
       )
-      if (i == 1) # only try on first run through, in case this is the cause of failure; which it is on some sites
-        req <- req |> httr2::req_user_agent(getOption("reproducible.useragent"))
+      ua <- .dlUserAgent(i)
+      if (!is.null(ua))
+        req <- req |> httr2::req_user_agent(ua)
       # Progress reporting. httr2::req_progress() draws a cli progress bar, which
       # is great in a dynamic terminal but emits *nothing* in non-interactive /
       # non-dynamic sessions (logged runs, CI, a SpaDES simInit) -- so a large
@@ -1566,7 +1567,9 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   }
 
   if (needDwnFl) {
-    out <- try(download.file(url, destfile = partFile, mode = "wb"))
+    ua <- .dlUserAgent(3L)
+    out <- try(if (is.null(ua)) download.file(url, destfile = partFile, mode = "wb")
+               else download.file(url, destfile = partFile, mode = "wb", headers = c("User-Agent" = ua)))
     if (is(out, "try-error") || !.renameOver(partFile, destFile)) {
       unlink(partFile)
       stop(.txtDownloadFailedFn("httr2"))
@@ -1575,6 +1578,15 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   }
 
   list(destFile = destFile)
+}
+
+## The user agent for try `i` of dlGeneric(). With the package default, only the first try sends it: some sites
+## refuse it, so later tries go without. A user agent the user set is sent on every try: a site that needs it
+## (NRCan's download host answers 403 to a .tif without a browser one) would otherwise refuse each retry.
+.dlUserAgent <- function(i) {
+  ua <- getOption("reproducible.useragent")
+  if (is.null(ua)) return(NULL)
+  if (i == 1L || !identical(ua, reproducibleOptions()[["reproducible.useragent"]])) ua else NULL
 }
 
 #' Stream an httr2 download to a file, reporting progress via `messagePreProcess`
