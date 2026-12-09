@@ -9,7 +9,11 @@ origDTthreads <- setDTthreads(2)
 onCI   <- isTRUE(as.logical(Sys.getenv("CI", "false")))
 onCRAN <- !nzchar(Sys.getenv("NOT_CRAN")) &&
           !isTRUE(as.logical(Sys.getenv("NOT_CRAN", "false")))
-wantMoreTests <- isInteractive() || Sys.info()[["user"]] %in% c("emcintir")
+## Not under R CMD check (which sets _R_CHECK_PACKAGE_NAME_): there, NOT_CRAN alone decides, so
+## `env -u NOT_CRAN R CMD check --as-cran` runs what CRAN runs, also on the maintainer's machine.
+underRCMDcheck <- nzchar(Sys.getenv("_R_CHECK_PACKAGE_NAME_"))
+wantMoreTests <- isInteractive() ||
+  (Sys.info()[["user"]] %in% c("emcintir") && !underRCMDcheck)
 
 if (wantMoreTests) { # this is for covr::package_coverage
   Sys.setenv(NOT_CRAN = "true")
