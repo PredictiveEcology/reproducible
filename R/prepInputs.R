@@ -1685,6 +1685,9 @@ process <- function(out, funCaptured,
   })
 
   funChar <- if (is.character(out$funChar)) out$funChar else NULL
+  ## fun = f, with f holding a function, arrives here as the function itself; the text
+  ## checks below (grepl) are for a character or call `fun`, so skip them for a function
+  if (is.function(funCaptured)) funCaptured <- NULL
 
   out <- modifyList(out, list(...))
 
