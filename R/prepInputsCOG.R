@@ -91,12 +91,17 @@ prepInputsCOG <- function(url,
   cog_crs <- tryCatch(terra::crs(r_meta), error = function(e) NA_character_)
   if (is.na(cog_crs) || !nzchar(cog_crs))
     return(fallBack("the remote file has no CRS"))
-  # Only the extent of `to` is needed. For a raster, project just its extent (terra densifies
-  # the edges): projecting every cell of a 100-million-cell `to` took 7 s.
+  # Only the extent of `to` is needed. For a raster, project one point per pixel corner along
+  # each edge, so no edge cell is missed however the edges bend in the new CRS: projecting
+  # every cell of a 100-million-cell `to` took 7 s, this takes under 0.1 s.
   to_reproj <- tryCatch(
     if (.isGridded(to_obj)) {
       to_geom <- terra::rast(to_obj)
-      terra::project(terra::ext(to_geom), terra::crs(to_geom), cog_crs)
+      e <- as.vector(terra::ext(to_geom))
+      xs <- seq(e[1], e[2], length.out = terra::ncol(to_geom) + 1)
+      ys <- seq(e[3], e[4], length.out = terra::nrow(to_geom) + 1)
+      edgePts <- rbind(cbind(xs, e[3]), cbind(xs, e[4]), cbind(e[1], ys), cbind(e[2], ys))
+      terra::ext(terra::project(edgePts, terra::crs(to_geom), cog_crs))
     } else {
       postProcessTo(to_obj, to = cog_crs, verbose = verbose - 2)
     },
