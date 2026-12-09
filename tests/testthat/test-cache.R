@@ -1038,7 +1038,14 @@ test_that("a new cache entry records the reproducible version that wrote it (#39
   b <- Cache(rnorm, 1, cachePath = tmpCache)
   sc <- showCache(tmpCache)
   expect_identical(sc[tagKey == "reproducibleVersion", tagValue],
-                   as.character(utils::packageVersion("reproducible")))
+                   as.character(getNamespaceVersion("reproducible")))
+})
+
+test_that("the version tag comes from the loaded namespace, not from libname", {
+  # under devtools::load_all(), libname is the folder holding the source, which may hold
+  # another copy of reproducible, or none
+  reproducible:::.onLoad(libname = tempfile(), pkgname = "reproducible")
+  expect_identical(.pkgEnv$reproducibleVersion, as.character(getNamespaceVersion("reproducible")))
 })
 
 test_that("test changing reproducible.cacheSaveFormat midstream", {
