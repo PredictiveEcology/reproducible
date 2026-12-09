@@ -60,11 +60,12 @@ prepInputsCOG <- function(url,
 
   # ---- GDAL settings for the remote read, for this call only ----------------
   # The read is limited by decompressing tiles, so decode with 4 threads (not all cores: this
-  # runs on shared machines). Also merge adjacent tile ranges, reuse one HTTP/2 connection,
-  # and don't list the remote "directory" on open. A 300 km x 300 km read of a SCANFI v2
+  # runs on shared machines). Also merge adjacent tile ranges, reuse one HTTP/2 connection
+  # (over https only, "2TLS": plain http stays on HTTP/1.1, as some proxies mishandle the
+  # upgrade), and don't list the remote "directory" on open. A 300 km x 300 km read of a SCANFI v2
   # layer (100 million cells) went from about 40 s to 8 s. Options the user has set are left alone.
   gdalOpts <- c(GDAL_NUM_THREADS = "4",
-                GDAL_HTTP_MULTIPLEX = "YES", GDAL_HTTP_VERSION = "2",
+                GDAL_HTTP_MULTIPLEX = "YES", GDAL_HTTP_VERSION = "2TLS",
                 GDAL_HTTP_MERGE_CONSECUTIVE_RANGES = "YES",
                 GDAL_DISABLE_READDIR_ON_OPEN = "EMPTY_DIR", VSI_CACHE = "TRUE")
   oldGdal <- terra::getGDALconfig(names(gdalOpts))
