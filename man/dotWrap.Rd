@@ -23,18 +23,7 @@
   cachePathMissing
 )
 
-.wrap(
-  obj,
-  filebackedPath = getOption("reproducible.cachePath"),
-  preDigest,
-  drv = getDrv(getOption("reproducible.drv", NULL)),
-  conn = getOption("reproducible.conn", NULL),
-  verbose = getOption("reproducible.verbose"),
-  outputObjects = NULL,
-  cacheId = NULL,
-  ...,
-  cachePath
-)
+.wrap(obj, ...)
 
 \method{.wrap}{list}(
   obj,
@@ -85,15 +74,7 @@
   cachePath
 )
 
-.unwrap(
-  obj,
-  filebackedPath = getOption("reproducible.cachePath"),
-  cacheId = NULL,
-  drv = getDrv(getOption("reproducible.drv", NULL)),
-  conn = getOption("reproducible.conn", NULL),
-  ...,
-  cachePath
-)
+.unwrap(obj, ...)
 
 \method{.unwrap}{environment}(
   obj,
@@ -166,6 +147,11 @@ are anchored and, with \code{copyFiles = TRUE}, stored (in \verb{cacheOutputs/})
 
 \item{obj}{Any arbitrary R object.}
 
+\item{...}{Arguments passed to methods. For a file-backed \code{SpatRaster}, \code{copyFiles = TRUE}
+copies the backing file(s) into \verb{cacheOutputs/} under \code{filebackedPath} (as \code{Cache()} does), so
+the wrapped object can be saved with \code{saveRDS} and restored by \code{.unwrap(obj, filebackedPath)}
+even if the original file is gone. The default \code{FALSE} only records the file's location.}
+
 \item{preDigest}{The list of \code{preDigest} that comes from \code{CacheDigest} of an object}
 
 \item{drv}{If using a database backend, \code{drv} must be an object that
@@ -184,11 +170,6 @@ return. This is only relevant for list, environment (or similar) objects}
 
 \item{cacheId}{Used strictly for messaging. This should be the cacheId of the object being recovered.
 Default is \code{NULL}.}
-
-\item{...}{Arguments passed to methods. For a file-backed \code{SpatRaster}, \code{copyFiles = TRUE}
-copies the backing file(s) into \verb{cacheOutputs/} under \code{filebackedPath} (as \code{Cache()} does), so
-the wrapped object can be saved with \code{saveRDS} and restored by \code{.unwrap(obj, filebackedPath)}
-even if the original file is gone. The default \code{FALSE} only records the file's location.}
 }
 \value{
 Returns an object that can be saved to disk e.g., via \code{saveRDS}.
