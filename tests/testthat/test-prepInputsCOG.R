@@ -54,6 +54,21 @@ test_that("prepInputsCOG returns a windowed SpatRaster for the SCANFI tif", {
   expect_gt(terra::ncell(result), 0L)
 })
 
+test_that("prepInputsCOG stops when `to` does not overlap the remote raster", {
+  ## it returned "NULL", so prepInputs() downloaded the whole file (6.5 GB for a SCANFI v2
+  ## layer) and only then found nothing to crop to
+  skip_on_cran()
+  testInit("terra", needInternet = TRUE, verbose = FALSE)
+  if (is.null(tryCatch(terra::rast(paste0("/vsicurl/", templateURL)), error = function(e) NULL)))
+    skip("the remote COG cannot be opened from here (transient upstream error)")
+  ## a small polygon in central Africa, far outside the fixture's BC extent
+  africa <- terra::vect(
+    matrix(c(20, 0, 20.05, 0, 20.05, 0.05, 20, 0.05, 20, 0), ncol = 2, byrow = TRUE),
+    type = "polygons", crs = "EPSG:4326"
+  )
+  expect_error(prepInputsCOG(templateURL, cropTo = africa), .message$cogNoOverlapTxt, fixed = TRUE)
+})
+
 test_that("prepInputs COG fast-path works with cropTo/maskTo (stays in native CRS)", {
   skip_on_cran()
   testInit("terra", needInternet = TRUE, verbose = FALSE)

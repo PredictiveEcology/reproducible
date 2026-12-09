@@ -10,6 +10,14 @@
 
 .message$SkipDownload <- "Skipping download of url; local copy already exists and passes checksums"
 
+## prepInputsCOG(): the windowed read of a remote GeoTiff can't be done
+.message$cogFallbackTxt <- "downloading the whole file instead of reading only the area of `to`"
+.message$cogFallback <- function(why)
+  paste0("prepInputsCOG: ", why, "; ", .message$cogFallbackTxt)
+.message$cogNoOverlapTxt <- "does not overlap the remote raster"
+.message$cogNoOverlap <- function(url)
+  paste0("The area of `to` (or cropTo/maskTo) ", .message$cogNoOverlapTxt, ":\n", url)
+
 .message$stopNeedArchive <- function(archive)
   paste0("Please install.packages('archive') to extract files from \n", archive)
 
