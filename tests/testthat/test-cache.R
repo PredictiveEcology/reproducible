@@ -1033,6 +1033,14 @@ test_that("test .defaultUserTags", {
   expect_false(anyNewTags)
 })
 
+test_that("a new cache entry records the reproducible version that wrote it (#390)", {
+  testInit()
+  b <- Cache(rnorm, 1, cachePath = tmpCache)
+  sc <- showCache(tmpCache)
+  expect_identical(sc[tagKey == "reproducibleVersion", tagValue],
+                   as.character(utils::packageVersion("reproducible")))
+})
+
 test_that("test changing reproducible.cacheSaveFormat midstream", {
 
   formA <- c(.qs2Format, .rdsFormat, .qsFormat)

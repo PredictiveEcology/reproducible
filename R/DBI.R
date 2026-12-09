@@ -726,7 +726,8 @@ dbConnectAll <- function(drv = getDrv(getOption("reproducible.drv", NULL)),
 
 
 
-.cacheTagsSecondGroup <- c("class", "object.size", "fromDisk", "resultHash", "elapsedTimeFirstRun")
+.cacheTagsSecondGroup <- c("class", "object.size", "fromDisk", "resultHash", "elapsedTimeFirstRun",
+                           "reproducibleVersion")
 .cacheTagsFirstGroup <- c("function", "userTags", "accessed", "inCloud", "elapsedTimeDigest", "preDigest")
 
 .cacheTagsDefault <- c(.cacheTagsFirstGroup, .cacheTagsSecondGroup)

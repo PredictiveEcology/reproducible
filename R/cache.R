@@ -1265,7 +1265,8 @@ writeFuture <- function(written, outputToSave, cachePath, userTags,
 .defaultUserTags <- c(
   "function", "class", "object.size", "accessed", "inCloud", "fromDisk",
   otherFunctions, "preDigest", "file.size", "cacheId",
-  "elapsedTimeDigest", "elapsedTimeFirstRun", "resultHash", "elapsedTimeLoad"
+  "elapsedTimeDigest", "elapsedTimeFirstRun", "resultHash", "elapsedTimeLoad",
+  "reproducibleVersion"
 )
 
 
