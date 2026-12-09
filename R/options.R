@@ -720,7 +720,7 @@ reproducibleOptions <- function() {
     ) |> as.logical()},
     reproducible.useGdown = FALSE,
     reproducible.useMemoise = FALSE, # memoise
-    reproducible.useragent = "https://github.com/PredictiveEcology/reproducible",
+    reproducible.useragent = .defaultUserAgent,
     # Formats for which a companion file is not a thing: archives, R
     #   serialisations, documents. Deliberately conservative -- `csv` is absent
     #   because OGR reads column types from a `.csvt` beside it, which is the

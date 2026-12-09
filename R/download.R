@@ -1583,11 +1583,14 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 ## The user agent for try `i` of dlGeneric(). With the package default, only the first try sends it: some sites
 ## refuse it, so later tries go without. A user agent the user set is sent on every try: a site that needs it
 ## (NRCan's download host answers 403 to a .tif without a browser one) would otherwise refuse each retry.
+## (The download.file() fallback passes it in `headers`, which methods "wget" and "curl" ignore.)
 .dlUserAgent <- function(i) {
   ua <- getOption("reproducible.useragent")
   if (is.null(ua)) return(NULL)
-  if (i == 1L || !identical(ua, reproducibleOptions()[["reproducible.useragent"]])) ua else NULL
+  if (i == 1L || !identical(ua, .defaultUserAgent)) ua else NULL
 }
+
+.defaultUserAgent <- "https://github.com/PredictiveEcology/reproducible"
 
 #' Stream an httr2 download to a file, reporting progress via `messagePreProcess`
 #'

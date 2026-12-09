@@ -58,7 +58,8 @@ test_that(".dlRejectionProbeFile reads only the ASCII head; binary bodies are cl
 })
 
 test_that(".dlUserAgent() sends a user-set user agent on every try, the default only on the first", {
-  def <- reproducibleOptions()[["reproducible.useragent"]]
+  def <- reproducible:::.defaultUserAgent
+  expect_identical(reproducibleOptions()[["reproducible.useragent"]], def)
   withr::local_options(reproducible.useragent = def)
   expect_identical(reproducible:::.dlUserAgent(1L), def)
   expect_null(reproducible:::.dlUserAgent(2L))
