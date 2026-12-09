@@ -453,7 +453,9 @@ isSpatial <- function(x) inherits(x, "Spatial")
 isSpat2 <- function(origClass) any(origClass %in% c("SpatVector", "SpatRaster"))
 isRaster <- function(x) inherits(x, "Raster")
 isCRSSF <- function(x) inherits(x, "crs")
-isCRScharacter <- function(x) is.character(x) && (grepl("DATUM", x) || grepl("+proj", x) || grepl("epsg:", x))
+# WKT names its datum DATUM, or ENSEMBLE for WGS 84 and its projections (e.g. UTM, EPSG:3413)
+isCRScharacter <- function(x) is.character(x) &&
+  (grepl("DATUM|ENSEMBLE", x) || grepl("+proj", x) || grepl("epsg:", x, ignore.case = TRUE))
 isCRSTerra <- function(x) inherits(x, "CRS") || (is.character(x) && startsWith(x, "GEOGCRS"))
 
 #' Fix common errors in GIS layers, using `terra`
