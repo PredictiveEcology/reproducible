@@ -19,8 +19,10 @@
   toset <- !(names(opts.reproducible) %in% names(opts))
   if (any(toset)) options(opts.reproducible[toset])
   .pkgEnv$SysInfo <- Sys.info() # record once at loading; repeatedly calling Sys.info is a waste
-  ## written as a tag on each new cache entry (#390); read once here, not at every save
-  .pkgEnv$reproducibleVersion <- as.character(utils::packageVersion(pkgname, lib.loc = libname))
+  ## written as a tag on each new cache entry (#390); read once here, not at every save.
+  ## From the namespace being loaded: packageVersion(lib.loc = libname) finds another copy, or
+  ## none, under devtools::load_all(), where libname is the folder holding the source.
+  .pkgEnv$reproducibleVersion <- as.character(getNamespaceVersion(pkgname))
 
   .pkgEnv$runningOnMac <- isMac()
   .urlLogEnv$pid <- Sys.getpid() # a forked child sees this pid and sends its url records here
