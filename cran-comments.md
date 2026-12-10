@@ -19,7 +19,12 @@ explanation of why a `Cache()` call did not find an earlier result
 
 ## Results
 
-0 errors | 0 warnings | 0 notes
+0 errors | 0 warnings | 0 notes on GitHub Actions and R-hub.
+
+On our own machine, under heavy load, there was 1 NOTE: the `assessDataType`
+example took 5.6 s elapsed. Almost all of that is the first load of the terra
+namespace; with terra already loaded the example takes 0.75 s. The example has
+not changed since 2023.
 
 ## Downstream dependencies
 
