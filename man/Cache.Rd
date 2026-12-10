@@ -99,7 +99,12 @@ or an unevaluated function call (e.g., using \code{quote()}).}
 
 \item{...}{Arguments passed to \code{FUN}, if \code{FUN} is not an expression.}
 
-\item{dryRun}{See \link{reproducibleOptions}.}
+\item{dryRun}{Logical. If \code{TRUE}, digest the arguments and report on the
+closest previous call, but neither evaluate \code{FUN} nor write anything.
+Returns, invisibly, the element-by-element digest of the call that would
+have run; pass it to \code{\link[=whyNoCacheHit]{whyNoCacheHit()}} to be told which element differs
+from the closest previous call, before paying for the miss. See also
+\link{reproducibleOptions}.}
 
 \item{notOlderThan}{A time. Load an object from the Cache if it was created after this.}
 
@@ -202,7 +207,7 @@ the object will be identical each time; this may be useful in operational code.}
 \code{getOption("reproducible.cacheSaveFormat")}. \code{qs} may be faster but appears to have
 narrower range of conditions that work; \code{rds} is safer, and may be slower.}
 
-\item{useCache}{Logical, numeric or \code{"overwrite"} or \code{"devMode"}. See details.}
+\item{useCache}{Logical, numeric or \code{"overwrite"}, \code{"devMode"} or \code{"always"}. See details.}
 
 \item{useCloud}{Logical (\code{TRUE} / \code{FALSE} / \code{NULL}) or one of \code{"pull"} /
 \code{"push"}. See Details.}
@@ -431,6 +436,15 @@ This should be used with caution as it is still experimental. Currently, if
 \code{userTags} are not unique to a single entry in the cachePath, it will
 default to the behaviour of \code{useCache = TRUE} with a message. This means
 that \code{"devMode"} is most useful if used from the start of a project.
+
+If \code{useCache = "always"}, the call is cached even when \code{options(reproducible.useCache = FALSE)}
+(as \code{SpaDES.core} sets it under \code{options(spades.useCache = "eventsOnly")}) and even when it is
+nested inside a \code{Cache()} call whose \code{useCache} is \code{FALSE}. Otherwise it behaves exactly as
+\code{TRUE}: the same key, so it hits entries made with \code{TRUE} and vice versa. It is meant for a
+package's own calls whose repetition is known to be expensive. There is no option to turn it
+off; to recompute, delete the entry (e.g. \code{\link[=clearCache]{clearCache()}}). It applies to that call only: a
+\code{Cache()} nested inside it keeps its own \code{useCache}, and an inner \code{TRUE} inherits \code{TRUE}, not
+\code{"always"}. Spelled out in full; it is not matched by abbreviation.
 }
 
 \section{\code{useCloud}}{
@@ -473,6 +487,14 @@ consulted at all (the Google Drive listing is deferred until after the
 local lookup fails). When neither local nor cloud has the object, the
 call falls back to a normal local-only Cache run.
 }
+
+Reading does not need a Google sign-in when the folder is shared "Anyone with the link"
+and \code{cloudFolderID} is its id or link. Google Drive is reached as in \code{\link[=prepInputs]{prepInputs()}}: a token
+already loaded, else a configured identity (\code{gargle_oauth_email}, a service-account file in
+\code{GOOGLEDRIVE_AUTH}), else anonymously. With no identity, cloud hits are downloaded
+as usual, and a miss is computed and saved locally only: nothing is uploaded and no folder
+is created, and one message says so (\code{useCloud} then acts as \code{"pull"}). An interactive
+session, and a folder given by name, keep \pkg{googledrive}'s own sign-in.
 }
 
 \section{Object attributes}{

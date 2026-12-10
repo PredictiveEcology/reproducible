@@ -28,6 +28,10 @@ test_that("prepInputsUrlTiles", {
                        mc.cores = 2L)# used by tiles
   outerDriveFolder <- "1KuBraAYnBpyxl3Nf0udc05fQlTPds2xY"
   skip_if_not_releaseVer_Linux()
+  ## The tile grid is cut from the GADM boundary of Canada. Without it the grid falls back to a
+  ## fixed extent that does not meet the small area used here, so no tile is made and prepInputs()
+  ## fails with "from must be a Spat* or sf*".
+  skip_if_gadm_unreachable()
 
 
 

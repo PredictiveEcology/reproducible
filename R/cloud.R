@@ -38,9 +38,13 @@ checkAndMakeCloudFolderID <- function(cloudFolderID = getOption("reproducible.cl
 
     # This is an imperfect test for a google drive ID ... because of this, we try 2x,
     #   first with best guess, then if wrong, try the other branch of "if (isID)"
-    stripHTTP <- gsub("http.+drive.google.com.+folders/(.{32,33})\\?*.+$", "\\1", cloudFolderID)
-    if (isID(stripHTTP))
-      cloudFolderID <- stripHTTP
+    ## .extractDriveId() stops the id at the first character that cannot be in one, so a
+    ## URL ending at the id keeps all of it; the old regex needed a character after it.
+    if (isTRUE(isGoogleDriveURL(cloudFolderID))) {
+      idFromURL <- .extractDriveId(cloudFolderID)
+      if (!is.na(idFromURL))
+        cloudFolderID <- idFromURL
+    }
     isID <- isTRUE(32 <= nchar(cloudFolderID) && nchar(cloudFolderID) <= 33)
     if (packageVersion("googledrive") < "2.0.0") {
       args <- list(temp_drive = team_drive)
@@ -56,9 +60,11 @@ checkAndMakeCloudFolderID <- function(cloudFolderID = getOption("reproducible.cl
       }
 
       driveLs <- tryCatch(# suppressMessages( # will show: "The googledrive package is requesting access to your Google account."
-        do.call(googledrive::drive_get, append(list(cfidTmp), args)# )
-        ),
+        .gdriveRetry(do.call(googledrive::drive_get, append(list(cfidTmp), args))),
         error = function(e) {
+          ## Drive could not be reached: not "no such folder". Raised, so a caller that works
+          ## offline (the CacheGeo ledger) can tell the two apart.
+          if (isConnectionError(e)) stop(e)
           if (!is.null(e$parent)) {
             if (grepl("File not found", as.character(e$parent)) && attempt == 2) {
               stop(e)
@@ -107,14 +113,14 @@ checkAndMakeCloudFolderID <- function(cloudFolderID = getOption("reproducible.cl
           cloudFolderID <- cloudFolderFromCacheRepo(cloudFolderID)
         }
 
-        newcfid <- try(googledrive::drive_mkdir(cloudFolderID, path = NULL, overwrite = overwrite), silent = TRUE) # can handle a single string
+        newcfid <- try(.gdriveRetry(googledrive::drive_mkdir(cloudFolderID, path = NULL, overwrite = overwrite)), silent = TRUE) # can handle a single string
       }
       if (is(newcfid, "try-error")) { # this happens if the folder exists
         a <- newcfid
         if (fs::is_absolute_path(cloudFolderID)) {
           cloudFolderID <- cloudFolderFromCacheRepo(cloudFolderID)
         }
-        newcfid <- try(googledrive::drive_get(cloudFolderID))
+        newcfid <- try(.gdriveRetry(googledrive::drive_get(cloudFolderID)))
         if (is(newcfid, "try-error"))
           stop(newcfid)
       }
@@ -154,7 +160,26 @@ checkAndMakeCloudFolderID <- function(cloudFolderID = getOption("reproducible.cl
   sprintf("name contains '%s'", pattern)
 }
 
-driveLs <- function(cloudFolderID = NULL, pattern = NULL, cachePath = getOption("reproducible.cachePath"),
+# The same, for one exact file name (`name = '...'`). Drive query strings escape \ and ' with a backslash.
+.cloudNameEqualsQuery <- function(name) {
+  sprintf("name = '%s'", gsub("(['\\\\])", "\\\\\\1", name))
+}
+
+## Which Google Drive identity do reads of a cloud cache folder use? The same cascade as prepInputs()
+## (.gdrivePrepareAuth(): a loaded token, then configured identities, then anonymous), probed on the
+## folder, so a folder shared "Anyone with the link" is read without a Google sign-in. Returns "token"
+## (go on as before: an identity is in use, or there is nothing to probe) or "anon" (public read only:
+## no uploads, no folder creation). An interactive session, and a folder given by name or derived
+## from the cache path, keep googledrive's own sign-in. The caller runs .gdriveRestoreAuth() on exit.
+.cloudAuth <- function(cloudFolderID, verbose = getOption("reproducible.verbose", 1)) {
+  if (interactive() || !requireNamespace("googledrive", quietly = TRUE)) return("token")
+  id <- if (inherits(cloudFolderID, "dribble")) as.character(cloudFolderID$id[1]) else
+    .extractDriveId(cloudFolderID)
+  if (is.na(id)) return("token")
+  .gdrivePrepareAuth(id, verbose = verbose - 1)
+}
+
+driveLs <- function(cloudFolderID = NULL, pattern = NULL, name = NULL, cachePath = getOption("reproducible.cachePath"),
                     verbose = getOption("reproducible.verbose", 1),
                     team_drive = NULL) {
   .requireNamespace("googledrive",
@@ -172,24 +197,25 @@ driveLs <- function(cloudFolderID = NULL, pattern = NULL, cachePath = getOption(
   # `q` is appended to (ANDed with) the parent-folder clause drive_ls() builds, so
   # the API returns only this cacheId's files rather than the entire folder. NULL
   # when `pattern` is not a plain prefix (drive_ls(q = NULL) keeps prior behaviour).
-  nameQuery <- .cloudNamePrefixQuery(pattern)
+  # `name`, one exact file name, is narrowed the same way.
+  nameQuery <- if (is.null(name)) .cloudNamePrefixQuery(pattern) else .cloudNameEqualsQuery(name)
   messageCache("Retrieving file list in cloud folder", verbose = verbose)
-  gdriveLs <- retry(quote({
+  gdriveLs <- try(.gdriveRetry(
     googledrive::drive_ls(
       path = cloudFolderID, ## TODO: team drives needs a dribble
       pattern = paste0(collapse = "|", c(pattern)),
       q = nameQuery
     )
-  }))
+  ), silent = TRUE)
   if (is(gdriveLs, "try-error")) {
     fnf <- grepl("File not found", gdriveLs)
     if (!fnf) {
-      gdriveLs <- retry(quote({
+      gdriveLs <- try(.gdriveRetry(
         googledrive::drive_ls(
           path = googledrive::as_id(cloudFolderID), ## TODO: team drives needs a dribble
           pattern = paste0(cloudFolderID, "|", pattern)
         )
-      }))
+      ), silent = TRUE)
     } else {
       stop("cloudFolderID not found on Gdrive\n", gdriveLs)
     }
@@ -224,14 +250,15 @@ cloudDownload <- function(outputHash, newFileName, gdriveLs, cachePath, cloudFol
   for (i in 1:1) { # was 1:2 when files were downloaded separately, when file-backed files didn't have cacheId
     localNewFilename <- file.path(tempdir2(), basename2(newFileName))
     outs <- append(outs, lapply(seq_along(isInCloud), function(ind) {
-      retry(quote(googledrive::drive_download(
+      .gdriveRetry(googledrive::drive_download(
         file = googledrive::as_id(gdriveLs$id[ind]),
         path = localNewFilename[ind], # take first if there are duplicates
         overwrite = TRUE
-      )))
+      ))
     }))
     if (i %in% 1) {
-      dtFile <- outs[[1]]$local_path # grep(CacheDBFileSingleExt(), outs$local_path, value = TRUE)
+      ## found by name: Drive may list the object file before the `.dbFile`
+      dtFile <- grep(suffixMultipleDBFiles(), rbindlist(outs)$local_path, fixed = TRUE, value = TRUE)[1]
       dt <- loadFile(dtFile, cacheSaveFormat = fileExt(dtFile),
                      cacheId = outputHash, cachePath = cachePath, # in case it needs swapCacheFormat
                      drv = drv, conn = conn, verbose = verbose)
@@ -250,12 +277,10 @@ cloudDownload <- function(outputHash, newFileName, gdriveLs, cachePath, cloudFol
   }
   outs <- rbindlist(outs)
 
-  if (!useDBI()) {
-    dtFileInCache <- CacheDBFileSingle(cachePath, cacheId = outputHash)
-    suppressMessages(hardLinkOrCopy(dtFile, dtFileInCache))
-  }
-  objFiles <- grep(CacheDBFileSingleExt(), outs$local_path, value = TRUE, invert = TRUE)
-  # objFiles <- grep(paste0(".", formatCheck(cachePath, outputHash)), objFiles, value = TRUE)
+  ## Every file keeps its cloud name, which carries the format it was saved in. Naming the `.dbFile`
+  ## by this session's cacheSaveFormat put qs2 data in a `.dbFile.rds`: readRDS() then failed on it,
+  ## or, once the qs2 pair was removed, it was left as a lone `.dbFile` (2026-11-17).
+  objFiles <- if (useDBI()) setdiff(outs$local_path, dtFile) else outs$local_path
   filenamesInCache <- file.path(CacheStorageDir(cachePath = cachePath), basename2(objFiles))
   hardLinkOrCopy(objFiles, to = filenamesInCache)
 
@@ -286,9 +311,9 @@ cloudDownload <- function(outputHash, newFileName, gdriveLs, cachePath, cloudFol
                                  verbose = getOption("reproducible.verbose")) {
   localFile <- file.path(tempdir2(), basename2(name))
   on.exit(unlink(localFile), add = TRUE)
-  retry(quote(googledrive::drive_download(
+  .gdriveRetry(googledrive::drive_download(
     file = googledrive::as_id(id), path = localFile, overwrite = TRUE
-  )))
+  ))
   loadFile(localFile, cacheSaveFormat = fileExt(localFile),
            cacheId = hash, cachePath = cachePath,
            drv = drv, conn = conn, verbose = verbose - 2)
@@ -320,8 +345,10 @@ showCacheCloud <- function(cloudFolderID, cachePath, existingCacheIds = characte
     messageStart = "to use google drive files"
   )
 
-  gdriveLs <- retry(quote(driveLs(cloudFolderID, pattern = suffixMultipleDBFiles(),
-                                  cachePath = cachePath, verbose = verbose - 2)))
+  .cloudAuth(cloudFolderID, verbose = verbose)
+  on.exit(.gdriveRestoreAuth(), add = TRUE)
+  gdriveLs <- driveLs(cloudFolderID, pattern = suffixMultipleDBFiles(),
+                      cachePath = cachePath, verbose = verbose - 2)
   if (NROW(gdriveLs) == 0)
     return(.emptyCacheTable)
 
@@ -445,21 +472,31 @@ cloudUploadFromCache <- function(isInCloud, outputHash, cachePath, cloudFolderID
                    verbose = verbose
       )
       du <- Map(med = cacheIdFileName, nam = newFileName, function(med, nam) {
-        try(retry(quote(
+        try(.gdriveRetry(
           googledrive::drive_upload(
             media = med, path = googledrive::as_id(cloudFolderID),
             name = nam, overwrite = FALSE
           )
-        )))
+        ), silent = TRUE)
       })
 
-      du2 <- try(retry(quote(googledrive::drive_upload(
+      du2 <- try(.gdriveRetry(googledrive::drive_upload(
         media = cacheDB,
         path = googledrive::as_id(cloudFolderID), name = basename2(cacheDB),
         overwrite = FALSE
-      ))))
-      if (is(du, "try-error")) {
-        return(du)
+      )), silent = TRUE)
+      ## `du` is a list with one result per file, so test each element; testing
+      ## the list itself (as this did before) never caught a failed upload.
+      results <- c(du, list(du2))
+      names(results) <- c(newFileName, basename2(cacheDB))
+      failed <- vapply(results, is, logical(1), "try-error")
+      if (any(failed)) {
+        warning("Cloud upload failed for cacheId ", outputHash, " (local cache is intact):\n",
+                paste0(names(results)[failed], ": ",
+                       vapply(results[failed], function(x) conditionMessage(attr(x, "condition")), ""),
+                       collapse = "\n"),
+                call. = FALSE)
+        return(invisible(results[failed]))
       }
     } else {
       # Nothing on disk to push: do not abort the run -- the local cache is
@@ -484,10 +521,10 @@ cloudUploadRasterBackends <- function(obj, cloudFolderID) {
   if (!is.null(unlist(rasterFilename)) && length(rasterFilename) > 0) {
     allRelevantFiles <- unique(rasterFilename)
     out <- lapply(allRelevantFiles, function(file) {
-      try(retry(quote(googledrive::drive_upload(
+      try(.gdriveRetry(googledrive::drive_upload(
         media = file, path = cloudFolderID,
         name = basename(file), overwrite = FALSE
-      ))))
+      )))
     })
   }
   return(invisible(out))
@@ -505,22 +542,20 @@ cloudDownloadRasterBackend <- function(output, cachePath, cloudFolderID,
       cacheRepoRasterDir <- file.path(cachePath, "rasters")
       checkPath(cacheRepoRasterDir, create = TRUE)
       simpleFilenames <- unique(filePathSansExt(basename2(unlist(rasterFilename))))
-      retry(quote({
-        gdriveLs2 <- googledrive::drive_ls(
-          path = as_id(cloudFolderID),
-          pattern = paste(collapse = "|", simpleFilenames)
-        )
-      }))
+      gdriveLs2 <- .gdriveRetry(googledrive::drive_ls(
+        path = googledrive::as_id(cloudFolderID),
+        pattern = paste(collapse = "|", simpleFilenames)
+      ))
 
       if (all(simpleFilenames %in% filePathSansExt(gdriveLs2$name))) {
         filenameMismatches <- unlist(lapply(seq_len(NROW(gdriveLs2)), function(idRowNum) {
           localNewFilename <- file.path(cacheRepoRasterDir, basename2(gdriveLs2$name[idRowNum]))
           filenameMismatch <- identical(localNewFilename, rasterFilename)
-          retry(quote(googledrive::drive_download(
+          .gdriveRetry(googledrive::drive_download(
             file = gdriveLs2[idRowNum, ],
             path = localNewFilename, # take first if there are duplicates
             overwrite = TRUE
-          )))
+          ))
           return(filenameMismatch)
         }))
         if (any(filenameMismatches)) {

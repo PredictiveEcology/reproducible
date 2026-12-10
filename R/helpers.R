@@ -35,6 +35,35 @@ paddedFloatToChar <- function(x, padL = ceiling(log10(x + 1)), padR = 3, pad = "
   return(xFCEnd)
 }
 
+################################################################################
+#' Pad a pair of start and end years to a common width
+#'
+#' A convenience wrapper around [paddedFloatToChar()] for the common case of a
+#' two-element `c(start, end)` vector of simulation years, where both elements
+#' must be padded to the *same* width so that the resulting filenames sort
+#' correctly. That width is taken from the end year, i.e. the larger of the two.
+#'
+#' @param years numeric of length 2, giving the start and end years.
+#'
+#' @return A list with elements `padL` (the common width), and `start` and
+#'   `end`, the two years as padded character strings.
+#'
+#' @author Eliot McIntire
+#' @export
+#' @rdname padYears
+#'
+#' @examples
+#' padYears(c(2011, 2100))
+#' padYears(c(1, 100)) # both padded to 3 characters
+padYears <- function(years) {
+  padL <- ceiling(log10(years[2] + 1))
+  list(
+    padL = padL,
+    start = paddedFloatToChar(years[1], padL = padL),
+    end = paddedFloatToChar(years[2], padL = padL)
+  )
+}
+
 #' Add a prefix or suffix to the basename part of a file path
 #'
 #' Prepend (or postpend) a filename with a prefix (or suffix).
@@ -84,6 +113,10 @@ paddedFloatToChar <- function(x, padL = ceiling(log10(x + 1)), padR = 3, pad = "
 #'
 #' @param studyArea Spatial object.
 #' @param ... Other arguments (not currently used)
+#' @param notSupplied `NULL` (the default) or the name of the setting this hash stands in for,
+#'   e.g. `".studyAreaName"`. If given, a message says that setting was not supplied, names
+#'   the object that was hashed as it was written in the call (e.g. `sim$studyArea`), and
+#'   gives the hash. Must be named in full.
 #'
 #' @export
 #' @return
@@ -91,8 +124,16 @@ paddedFloatToChar <- function(x, padL = ceiling(log10(x + 1)), padR = 3, pad = "
 #' for use with spatial objects.
 #' @examples
 #' studyAreaName("Ontario")
-setGeneric("studyAreaName", function(studyArea, ...) {
-  standardGeneric("studyAreaName")
+#' ## in a module, when the user did not set .studyAreaName:
+#' ## P(sim)$.studyAreaName <- studyAreaName(sim$studyArea, notSupplied = ".studyAreaName")
+setGeneric("studyAreaName", function(studyArea, ..., notSupplied = NULL) {
+  out <- standardGeneric("studyAreaName")
+  ## here, not in a method: inside a method substitute() gives only `studyArea`
+  if (!is.null(notSupplied))
+    messageColoured("`", notSupplied, "` not supplied; using a hash of `",
+                    deparse1(substitute(studyArea)), "`: ", out,
+                    verbose = getOption("reproducible.verbose", 1))
+  out
 })
 
 # @export
@@ -463,7 +504,7 @@ isGoogleDriveDirectory <- function(url) {
   isFold <- grepl("folders", url)
   if (isFold %in% FALSE && is(url, "drive_id")) {
     # second check if it is just a google id
-    driveMeta <- googledrive::drive_get(url)
+    driveMeta <- .gdriveRetry(googledrive::drive_get(url))
     isFold <- isGoogleDriveDirectoryFromTibble(driveMeta)
   }
   isFold
@@ -508,6 +549,16 @@ methodFormals <- function(fun, signature = character(), envir = parent.frame()) 
   genFormals
 }
 
+## Readers and writers of the cache's own file formats (extension, fun, saveFun, type). Fixed, so
+## loadFile() uses this rather than .fileExtsKnown(), which costs ~2 ms a call.
+.cacheFileFuns <- function() {
+  rbind(
+    c(.rdsFormat, "base::readRDS", "base::saveRDS", "binary"),
+    c(.qsFormat, "qs::qread", "qs::qsave", .qsFormat),
+    c(.qs2Format, "qs2::qs_read", "qs2::qs_save", .qs2Format)
+  )
+}
+
 .fileExtsKnown <- function() {
   if (requireNamespace("sf", quietly = TRUE) && requireNamespace("DBI", quietly = TRUE)) {
     shpFile <- getOption("reproducible.shapefileRead", "sf::st_read")
@@ -536,9 +587,7 @@ methodFormals <- function(fun, signature = character(), envir = parent.frame()) 
 
   df <- data.frame(
     rbind(
-      c(.rdsFormat, "base::readRDS", "base::saveRDS", "binary"),
-      c(.qsFormat, "qs::qread", "qs::qsave", .qsFormat),
-      c(.qs2Format, "qs2::qs_read", "qs2::qs_save", .qs2Format),
+      .cacheFileFuns(),
       cbind(
         c("asc", "grd", "tif"), griddedFile, griddedFileSave,
         rasterType(rasterRead = griddedFile)

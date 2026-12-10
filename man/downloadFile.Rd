@@ -65,7 +65,11 @@ less robust checking of inputs. See the respective functions.}
 file.}
 
 \item{dlFun}{Optional "download function" name, such as \code{"raster::getData"}, which does
-custom downloading, in addition to loading into R. Still experimental.}
+custom downloading, in addition to loading into R. Still experimental.
+In a quoted \code{dlFun}, \code{targetFile} and \code{destinationPath} are the values
+\code{prepInputs()} is using (\code{destinationPath} is the shared folder when
+\code{reproducible.destinationPathShared} is set), the \code{...} values are visible,
+and other names resolve from the calling environment.}
 
 \item{checkSums}{A checksums file, e.g., created by Checksums(..., write = TRUE)}
 
@@ -83,8 +87,8 @@ in subsequent calls to
 
 \item{preDigest}{The list of \code{preDigest} that comes from \code{CacheDigest} of an object}
 
-\item{overwrite}{Logical. If \code{TRUE} then the download will overwrite an existing file
-if it exists.}
+\item{overwrite}{Passed on to \code{googledrive::drive_download()}, which writes into a
+temporary directory; it does not decide what is downloaded. See \code{\link[=preProcess]{preProcess()}}.}
 
 \item{alsoExtract}{Which files to fetch or extract in addition to
 \code{targetFile}. Spatial data rarely arrives as one file -- a shapefile is

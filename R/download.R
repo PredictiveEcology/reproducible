@@ -12,10 +12,14 @@ utils::globalVariables(c(
 #' @inheritParams preProcess
 #' @inheritParams prepInputs
 #' @inheritParams extractFromArchive
-#' @param overwrite Logical. If `TRUE` then the download will overwrite an existing file
-#'   if it exists.
+#' @param overwrite Passed on to `googledrive::drive_download()`, which writes into a
+#'   temporary directory; it does not decide what is downloaded. See [preProcess()].
 #' @param dlFun Optional "download function" name, such as `"raster::getData"`, which does
 #'              custom downloading, in addition to loading into R. Still experimental.
+#'              In a quoted `dlFun`, `targetFile` and `destinationPath` are the values
+#'              `prepInputs()` is using (`destinationPath` is the shared folder when
+#'              `reproducible.destinationPathShared` is set), the `...` values are visible,
+#'              and other names resolve from the calling environment.
 #' @param ... Passed to `dlFun`. Still experimental. Can be e.g., `type` for google docs.
 #' @param checksumFile A character string indicating the absolute path to the `CHECKSUMS.txt`
 #'                     file.
@@ -48,7 +52,7 @@ downloadFile <- function(archive, targetFile, neededFiles,
 
   # browser(expr = exists("._downloadFile_1"))
   if (missing(.tempPath)) {
-    .tempPath <- tempdir2(rndstr(1, 6))
+    .tempPath <- .downloadStagingDir(destinationPath)
     on.exit(unlink(.tempPath, recursive = TRUE), add = TRUE)
   }
   if (missing(targetFile)) {
@@ -104,6 +108,15 @@ downloadFile <- function(archive, targetFile, neededFiles,
 
     if (missingNeededFiles) {
       if (needChecksums == 0) needChecksums <- 2 # use binary addition -- 1 is new file, 2 is append
+      ## Say which local copies failed their checksum: they are about to be replaced.
+      bad <- checkSums$expectedFile[checkSums$result %in% "FAIL"]
+      bad <- bad[file.exists(makeAbsolute(bad, destinationPath))]
+      if (length(bad)) {
+        badPaths <- unique(normPath(c(makeAbsolute(bad, destinationPath), .sharedCopiesOf(bad, archive))))
+        messagePreProcess("Local cop", if (length(badPaths) > 1) "ies do" else "y does",
+                          " not match CHECKSUMS.txt; downloading again to replace:\n  ",
+                          paste(badPaths, collapse = "\n  "), verbose = verbose)
+      }
     }
 
     if (missingNeededFiles) {
@@ -138,6 +151,7 @@ downloadFile <- function(archive, targetFile, neededFiles,
               dlFun = dlFun,
               destinationPath = destinationPath,
               overwrite = overwrite,
+              purge = purge,
               needChecksums = needChecksums,
               preDigest = preDigest,
               alsoExtract = alsoExtract,
@@ -152,7 +166,7 @@ downloadFile <- function(archive, targetFile, neededFiles,
 
           )
         },
-        warnings = function(w) {
+        warning = function(w) {
           warns <<- w$message
         },
         message = function(m) {
@@ -166,6 +180,9 @@ downloadFile <- function(archive, targetFile, neededFiles,
         if (is(downloadResults, "try-error")) {
           if (any(grepl("is required but not yet installed", messOrig)))
             failed <- numTries + 2
+          # retrying a browser check cannot succeed; go straight to the manual-download advice
+          if (any(grepl(.txtBrowserChallenge, downloadResults, fixed = TRUE)))
+            failed <- max(failed, numTries)
 
           downloadResults <- dlErrorHandling(failed, downloadResults, warns, messOrig, numTries, url,
                                              fileToDownload, destinationPath, targetFile, checksumFile,
@@ -249,36 +266,20 @@ downloadFile <- function(archive, targetFile, neededFiles,
                                           "checksum (resource changed); skipping remainder of ",
                                           "test on CRAN (policy: fail gracefully)"))
                   }
+                  localCopies <- unique(normPath(c(makeAbsolute(fileToDownload, destinationPath),
+                                                   .sharedCopiesOf(fileToDownload, archive))))
                   stop(
-                    "\nDownloaded version of ",
-                    normPath(fileToDownload),
-                    " from url: ",
-                    url,
-                    " did not match expected file (checksums failed). There are several options:\n",
-                    " 1) This may be an intermittent internet problem -- try to rerun this ",
-                    "current function call.\n",
-                    " 2) The local copy of the file may have been changed or corrupted -- run:\n",
-                    "      file.remove('",
-                    normPath(fileToDownload),
-                    "')\n",
-                    "      then rerun this current function call.\n",
-                    if (!is.null(.getDestinationPathShared())) {
-                      obj <- dir(.getDestinationPathShared(), full.names = TRUE, pattern = basename(fileToDownload))
-                      if (length(obj)) {
-                        paste0(" 2b) The copy of the file in getOption('reproducible.destinationPathShared')",
-                               " may have been changed or corrupted -- run:\n",
-                               "      file.remove(c('",
-                               paste(normPath(obj), collapse = "', '"),
-                               "'))\n",
-                               "      then rerun this current function call.\n")
-                      }
-
-                    },
-                    " 3) The download is correct, and the Checksums should be rewritten for this file:\n",
-                    "      --> rerun this current function call, specifying 'purge = 7' possibly\n",
-                    purgeTry,
-                    " 4) manually run \nreproducible::purgeChecksums('", checksumFile, "', \n               fileToRemove = '", fileToDownload, "')",
-                    "      ",
+                    "\nDownloaded version of ", normPath(fileToDownload), " from url: ", url,
+                    " did not match its entry in ", checksumFile, " (checksums failed).\n",
+                    "Either the download was damaged, or the file at the url has changed since it ",
+                    "was recorded.\n",
+                    " 1) If this may be an intermittent internet problem, rerun this call.\n",
+                    " 2) To download it again and record its new checksum, rerun with purge = 7",
+                    if (nzchar(purgeTry[1])) paste0(":\n      ", paste(purgeTry, collapse = "")) else ".",
+                    "\n    That replaces ", singularPlural(c("the local copy", "all local copies"), l = localCopies),
+                    ":\n      ", paste(localCopies, collapse = "\n      "),
+                    "\n 3) Or remove only this file's entry from the checksums file, then rerun this call:\n",
+                    "      reproducible::purgeChecksums('", checksumFile, "', fileToRemove = '", fileToDownload, "')",
                     call. = FALSE
                   )
                 }
@@ -312,7 +313,7 @@ downloadFile <- function(archive, targetFile, neededFiles,
       if (is.null(targetFile)) {
         messagePreProcess("Skipping download because all needed files are listed in ",
                           "CHECKSUMS.txt file and are present.",
-                          " If this is not correct, rerun prepInputs with purge = TRUE",
+                          " To download them again, rerun with purge = 7.",
                           verbose = verbose
         )
       } else {
@@ -447,7 +448,7 @@ dlGoogle <- function(url, archive = NULL, targetFile = NULL,
           googledrive::as_id(url),
           path = destFile,
           type = type,
-          overwrite = overwrite, verbose = TRUE)
+          overwrite = overwrite)
       )
     }
 
@@ -561,15 +562,167 @@ dlGoogle <- function(url, archive = NULL, targetFile = NULL,
 # identity is only accepted when it genuinely grants access to *this* resource
 # (not merely "a token loaded"). `team_drive` is forwarded for shared-drive files.
 .gdriveProbe <- function(url, team_drive = NULL) {
-  isTRUE(tryCatch({
+  isTRUE(.gdriveProbeCond(url, team_drive = team_drive))
+}
+
+# Same probe, but hand back the error condition instead of FALSE, so the cascade
+# can tell a definitive denial from a transient failure and can say why an
+# identity was abandoned.
+.gdriveProbeCond <- function(url, team_drive = NULL) {
+  tryCatch({
     args <- list(googledrive::as_id(url))
     if (!is.null(team_drive))
       args[[if (utils::packageVersion("googledrive") < "2.0.0")
         "team_drive" else "shared_drive"]] <- team_drive
     suppressMessages(do.call(googledrive::drive_get, args))
     TRUE
-  }, error = function(e) FALSE))
+  }, error = function(e) e)
 }
+
+# Is this error a 403 that Google documents as retriable with backoff: the per-user or
+# per-project request quota (reason `userRateLimitExceeded` / `rateLimitExceeded`, "User rate
+# limit exceeded"), which many workers writing to Drive at once hit? It is not a denial.
+.gdriveIsRateLimit <- function(e) {
+  isTRUE(grepl("rateLimitExceeded|rate limit exceeded", conditionMessage(e), ignore.case = TRUE))
+}
+
+# Is this error a definitive "this identity cannot see the file" (HTTP 403/404),
+# as opposed to a transient failure -- token refresh against oauth2.googleapis.com,
+# DNS, a timeout, a 5xx, a 403 rate limit -- that is worth retrying before giving the identity up?
+.gdriveIsDenial <- function(e) {
+  if (.gdriveIsRateLimit(e)) return(FALSE)
+  msg <- conditionMessage(e)
+  isTRUE(grepl("\\((403|404)\\)|\\b40[34]\\b|File not found|insufficient", msg, ignore.case = TRUE))
+}
+
+# Did gargle find no usable token for this identity ("Can't get Google credentials")?
+# Not a denial and not transient: the identity is simply not available here.
+.gdriveIsNoCredentials <- function(e) {
+  isTRUE(grepl("can.t get google credentials", conditionMessage(e), ignore.case = TRUE))
+}
+
+# Is this error a transient Drive/network failure -- a timeout, DNS, a reset or refused
+# connection, an HTTP 5xx or 429, a 403 rate limit, a token refresh against
+# oauth2.googleapis.com -- that is worth running again? A denial (403/404) never is.
+.gdriveIsTransient <- function(e) {
+  if (.gdriveIsRateLimit(e)) return(TRUE)
+  if (.gdriveIsDenial(e)) return(FALSE)
+  msg <- conditionMessage(e)
+  if (inherits(e, "error") && !is.null(e$parent)) msg <- paste(msg, conditionMessage(e$parent))
+  isTRUE(grepl(paste0("time(d)? ?out|timeout|resolve host|could not resolve|name resolution|",
+                      "connection (reset|refused|closed)|recv failure|ssl|reset by peer|",
+                      "\\(5[0-9]{2}\\)|\\b5[0-9]{2}\\b|\\b429\\b|oauth2[.]googleapis[.]com|",
+                      "temporarily unavailable|HTTP request"),
+               msg, ignore.case = TRUE))
+}
+
+# How many times a googledrive call is re-run after a transient failure (also the number of
+# retries of a configured identity in .gdrivePrepareAuth()), and the wait before the next one:
+# doubling from 2 s and capped at 32 s (Google's backoff guidance; a per-user rate limit is a
+# quota over a 100 s window, which the default 6 retries, 94 s in all, reach past).
+.gdriveRetries <- function() getOption("reproducible.gdriveAuthRetries", 6L)
+.gdriveRetryDelay <- function(attempt) as.integer(min(2^attempt, 32))
+.gdriveRetryWait <- function(attempt) Sys.sleep(.gdriveRetryDelay(attempt))
+
+# Run a googledrive call, and run it again after a transient failure (see .gdriveIsTransient())
+# up to `retries` more times, waiting .gdriveRetryDelay() between them. A denial and any other error
+# are raised at once, so callers keep their own handling of "File not found". `retries = 0`
+# runs the call once. Wrap the call itself: .gdriveRetry(googledrive::drive_ls(...)).
+.gdriveRetry <- function(expr, retries = .gdriveRetries(),
+                         verbose = getOption("reproducible.verbose", 1)) {
+  exprSub <- substitute(expr)
+  envir <- parent.frame()
+  attempt <- 0L
+  repeat {
+    res <- tryCatch(list(value = eval(exprSub, envir)), error = function(e) e)
+    if (!inherits(res, "error")) return(res$value)
+    if (attempt >= retries || !.gdriveIsTransient(res)) stop(res)
+    attempt <- attempt + 1L
+    messagePreProcess("Google Drive: transient failure (", substr(conditionMessage(res), 1L, 80L),
+                      "); retrying in ", .gdriveRetryDelay(attempt), " s (", attempt, " of ", retries, ")",
+                      verbose = verbose)
+    .gdriveRetryWait(attempt)
+  }
+}
+
+# The metadata of a Drive file (drive_get()) or the listing of a Drive folder (drive_ls(), with
+# `ls = TRUE`). Drive is asked every time it can be reached -- the md5Checksum in the answer is
+# what tells a changed remote file -- and the answer is kept, keyed on the id (and shared_drive),
+# so that when Drive cannot be reached the answer last seen online is returned; see .remoteMetadata().
+.gdriveMetadata <- function(id, shared_drive = NULL, ls = FALSE, cachePath = NULL,
+                            verbose = getOption("reproducible.verbose", 1)) {
+  id <- as.character(googledrive::as_id(id)) # a URL and its id share the saved answer
+  .remoteMetadata(function() .gdriveMetadataOnline(id, shared_drive, ls),
+                  .gdriveMetadataSaved, id, shared_drive, ls, identity = .gdriveMetadataIdentity,
+                  what = "Google Drive", label = id, cachePath = cachePath, verbose = verbose)
+}
+
+# Ask a remote for metadata and keep the answer so the lookup still works with no internet (a
+# compute node). `ask` is a function of no arguments that asks the remote; what it returns is
+# saved to the cache, so it must be plain values, not a connection or response object. `store` is
+# the function the answer is saved under (one per remote, e.g. .gdriveMetadataSaved()) and `...`
+# its key arguments; Cache() keys on the store and `...`, so neither may change without losing
+# the answers already saved. The remote is asked every time it can be reached and its fresh answer
+# is returned; the saved answer is replaced only when `identity(answer)` differs from
+# `identity(saved)`. `identity` keeps the fields that identify the remote content and drops the
+# ones that change with every request, so an unchanged remote costs one cache read, not a clear, a
+# save and the entry's lock (which parallel jobs queue behind). When the remote cannot be reached
+# (see isConnectionError()) the saved answer is returned, with a message naming `what` (the remote)
+# and `label` (the thing asked about). With nothing saved for the key, or an error that is not a
+# connection failure, the error is raised. The answer is saved in `cachePath` (`NULL`: the
+# `reproducible.cachePath` option, as for Cache()); the path is not part of the key.
+.remoteMetadata <- function(ask, store, ..., identity = base::identity, what, label, cachePath = NULL,
+                            verbose = getOption("reproducible.verbose", 1)) {
+  storeName <- deparse(substitute(store)) # the entry's `function` tag; not part of the key
+  saved <- tryCatch(
+    list(value = Cache(store, ..., omitArgs = "answer", cachePath = cachePath, verbose = FALSE,
+          .functionName = storeName)),
+    error = function(e) NULL)
+  online <- tryCatch(list(value = ask()), error = function(e) e)
+  if (inherits(online, "error")) {
+    if (!isConnectionError(online) || is.null(saved)) stop(online)
+    messagePreProcess(what, " cannot be reached (", substr(conditionMessage(online), 1L, 80L),
+                      "); using the metadata of ", label, " last seen online", verbose = verbose)
+    return(saved$value)
+  }
+  ## Replace the saved answer only now: useCache = "overwrite" clears the entry before it runs
+  ## the function, so this cannot wrap the remote call itself (a failed call would clear it).
+  if (is.null(saved) || !identical(identity(saved$value), identity(online$value)))
+    Cache(store, ..., answer = online$value, omitArgs = "answer",
+          useCache = "overwrite", cachePath = cachePath, verbose = FALSE, .functionName = storeName)
+  online$value
+}
+
+## What identifies the content of a Drive answer (a dribble from drive_get() or drive_ls()): per
+## row the id, name, md5Checksum, modifiedTime and size, the fields getRemoteMetadata() uses. The
+## rest (links, thumbnails, view and permission fields) can differ between two requests for the
+## same file.
+.gdriveMetadataIdentity <- function(answer)
+  lapply(answer$drive_resource, `[`, c("id", "name", "md5Checksum", "modifiedTime", "size"))
+
+## The store behind .gdriveMetadata(): Cache() keys on the id, shared_drive and ls (`answer`, what
+## Drive said, is omitted from the key). Run by Cache() on a miss: with an answer, to save it;
+## without one, so that a lookup offline with nothing saved fails rather than saves NULL.
+## Its name, formals and body are part of the cache key of every answer saved since 3.2.1.9078.
+.gdriveMetadataSaved <- function(id, shared_drive, ls, answer = NULL) {
+  if (is.null(answer)) stop("No answer from Google Drive has been saved for ", id)
+  answer
+}
+
+.gdriveMetadataOnline <- function(id, shared_drive = NULL, ls = FALSE) {
+  id <- googledrive::as_id(id)
+  if (isTRUE(ls)) return(.gdriveLsFolder(id, shared_drive))
+  if (packageVersion("googledrive") < "2.0.0") {
+    .gdriveRetry(googledrive::drive_get(id, team_drive = shared_drive))
+  } else {
+    .gdriveRetry(googledrive::drive_get(id, shared_drive = shared_drive))
+  }
+}
+
+# What happened to the configured identities during the most recent cascade. Read
+# by .stopGoogleDriveAccess(): when anonymous access then gets a 404 on a private
+# file, the useful fact is *why* the authenticated attempt was abandoned, not the 404.
+.gdriveLastAuth <- new.env(parent = emptyenv())
 
 # The ordered list of auth identities to TRY for a Drive resource, each present
 # only when its prerequisite exists (so we never attempt an identity that cannot
@@ -626,28 +779,91 @@ dlGoogle <- function(url, archive = NULL, targetFile = NULL,
   op <- options(rlang_interactive = FALSE)
   on.exit(options(op), add = TRUE)
 
-  for (cand in .gdriveAuthCandidates()) {
-    ok <- isTRUE(tryCatch({
-      if (identical(cand$kind, "email")) {
-        messagePreProcess("Google Drive: trying option gargle_oauth_email = '",
-                          paste(cand$email, collapse = "', '"), "'", verbose = verbose)
-        suppressMessages(googledrive::drive_auth(email = cand$email))
-      } else {
-        messagePreProcess("Google Drive: trying service-account JSON from $",
-                          cand$envvar, verbose = verbose)
-        suppressMessages(googledrive::drive_auth(path = cand$path))
-      }
-      .gdriveProbe(url, team_drive = team_drive)
-    }, error = function(e) FALSE))
+  # A transient failure (token refresh, DNS, timeout, 5xx) must not demote a
+  # configured identity to anonymous access: on a private file that ends in a
+  # misleading 404. Six workers starting 20 s apart and refreshing one cached
+  # token did exactly that. Retry such failures; a 403/404 denial is final.
+  retries <- .gdriveRetries()
+  .gdriveLastAuth$attempts <- character()
+  .gdriveLastAuth$deauthed <- FALSE
+  .gdriveLastAuth$restoreEmail <- NULL
+  denied <- FALSE
+
+  cands <- .gdriveAuthCandidates()
+  for (cand in cands) {
+    label <- if (identical(cand$kind, "email")) {
+      paste0("gargle_oauth_email = '", paste(cand$email, collapse = "', '"), "'")
+    } else {
+      paste0("service-account JSON from $", cand$envvar)
+    }
+    messagePreProcess("Google Drive: trying option ", label, verbose = verbose)
+    ok <- FALSE
+    for (attempt in seq_len(1L + retries)) {
+      res <- tryCatch({
+        if (identical(cand$kind, "email")) {
+          suppressMessages(googledrive::drive_auth(email = cand$email))
+        } else {
+          suppressMessages(googledrive::drive_auth(path = cand$path))
+        }
+        .gdriveProbeCond(url, team_drive = team_drive)
+      }, error = function(e) e)
+      if (isTRUE(res)) { ok <- TRUE; break }
+      .gdriveLastAuth$attempts <- c(.gdriveLastAuth$attempts,
+                                    paste0(label, ": ", conditionMessage(res)))
+      if (.gdriveIsDenial(res) || .gdriveIsNoCredentials(res) || attempt > retries) break
+      messagePreProcess("Google Drive: transient failure (",
+                        substr(conditionMessage(res), 1L, 80L), "); retrying in ",
+                        .gdriveRetryDelay(attempt), " s", verbose = verbose)
+      .gdriveRetryWait(attempt)
+    }
     if (ok) return("token")
-    # This identity authenticated but cannot read the file (or failed to load):
-    # clear its (possibly poisoning) token before trying the next rung.
-    try(googledrive::drive_deauth(), silent = TRUE)
+    if (.gdriveIsNoCredentials(res)) {
+      # gargle found no token for this identity. googledrive is still set to
+      # authenticate, so the anonymous read would fail the same way: deauthorize.
+      # There is no token to put back afterwards.
+      denied <- TRUE
+      try(googledrive::drive_deauth(), silent = TRUE)
+      .gdriveLastAuth$deauthed <- TRUE
+    } else if (.gdriveIsDenial(res)) {
+      # This identity authenticated but cannot read the file: clear its (possibly
+      # poisoning) token before trying the next rung, and remember how to put the
+      # email identity back afterwards -- drive_deauth() is process-wide, and a
+      # session left anonymous makes every later direct googledrive call by any
+      # package see private folders as "Does not exist".
+      denied <- TRUE
+      if (identical(cand$kind, "email")) .gdriveLastAuth$restoreEmail <- cand$email
+      try(googledrive::drive_deauth(), silent = TRUE)
+      .gdriveLastAuth$deauthed <- TRUE
+    }
+    # A transient failure leaves the auth state alone: googledrive will try again
+    # itself on the next call, and if the network is still down the caller gets
+    # the real error rather than an anonymous 404.
   }
 
   messagePreProcess("Google Drive: trying anonymous (public) access", verbose = verbose)
-  try(googledrive::drive_deauth(), silent = TRUE)
+  if (denied || !length(cands)) {
+    if (!length(cands)) {
+      # nothing configured: anonymous is the only rung, and it must not prompt
+      try(googledrive::drive_deauth(), silent = TRUE)
+      .gdriveLastAuth$deauthed <- TRUE
+    }
+  }
   "anon"
+}
+
+# Undo a denial-driven drive_deauth() once reproducible's own read is over.
+# Called on exit of the caller of .gdrivePrepareAuth(). Only an OAuth email can
+# be put back silently (its token is in the gargle cache); with nothing
+# configured there is nothing to restore.
+.gdriveRestoreAuth <- function() {
+  if (!isTRUE(.gdriveLastAuth$deauthed)) return(invisible(FALSE))
+  email <- .gdriveLastAuth$restoreEmail
+  if (is.null(email) || !requireNamespace("googledrive", quietly = TRUE)) return(invisible(FALSE))
+  op <- options(rlang_interactive = FALSE)
+  on.exit(options(op), add = TRUE)
+  ok <- !inherits(try(suppressMessages(googledrive::drive_auth(email = email)), silent = TRUE), "try-error")
+  if (ok) .gdriveLastAuth$deauthed <- FALSE
+  invisible(ok)
 }
 
 # A browser-pasteable URL for a Google Drive resource, for use in error messages.
@@ -667,10 +883,15 @@ dlGoogle <- function(url, archive = NULL, targetFile = NULL,
 # front, preserving the original error detail (404 reason/location etc.).
 .stopGoogleDriveAccess <- function(url, e) {
   browserUrl <- .gdriveBrowserUrl(url)
+  tried <- tryCatch(.gdriveLastAuth$attempts, error = function(e) character())
+  authNote <- if (length(tried)) {
+    paste0("\n  Authenticated access was tried first and failed:\n    ",
+           paste(tried, collapse = "\n    "), "\n  ")
+  } else ""
   stop("Could not access the Google Drive resource:\n  ",
        if (!is.na(browserUrl)) browserUrl else url,
        "\n  (open it in a browser to confirm it exists and is shared ",
-       "'Anyone with the link')\n  ",
+       "'Anyone with the link')", authNote, "\n  ",
        conditionMessage(e), call. = FALSE)
 }
 
@@ -739,6 +960,8 @@ dlGoogle <- function(url, archive = NULL, targetFile = NULL,
   }
   messagePreProcess("URL remapped via 'reproducible.urlRemap':\n  ", url, "\n  -> ", newUrl,
                     verbose = verbose)
+  ## remembered so dlGeneric() still treats it as remapped when it is handed the mirror url later
+  .pkgEnv[["remappedUrls"]] <- union(.pkgEnv[["remappedUrls"]], newUrl)
   newUrl
 }
 
@@ -805,8 +1028,11 @@ dlGoogle <- function(url, archive = NULL, targetFile = NULL,
 #' An optional `type` column (`"file"`/`"dir"`) enables **directory remaps**: a
 #' `"dir"` row maps a Google Drive *folder* id (`id` column) to a bucket
 #' prefix-listing URL (its `url`). When `preProcess()` downloads such a folder, it
-#' enumerates the folder's files from that public listing instead of
-#' `googledrive::drive_ls()`, so listing the folder needs no authentication. Rows
+#' enumerates the folder's files without `googledrive::drive_ls()`, so listing the
+#' folder needs no authentication. The dir row is answered from the manifest's own
+#' file rows whose `url` lies directly under that prefix (the `?prefix=` value, or
+#' the `url` itself); the bucket listing is fetched only when no file row matches,
+#' so a bucket that denies anonymous listing still works. Rows
 #' without a `type` column (or with `type = "file"`) are ordinary file remaps,
 #' unchanged. `buckethost::makeMirrorManifest(directories = TRUE)` emits such a
 #' manifest.
@@ -898,6 +1124,21 @@ makeUrlRemap <- function(manifest) {
     byDir <- byDir[keepD]
   }
 
+  # Files of each dir row's folder, taken from the manifest's own file rows: those
+  # whose url sits directly under the dir row's prefix (see `.dirPrefix()`).
+  fileUrls <- urls[fileRow]
+  fileNames <- basename2(as.character(manifest[["filename"]])[fileRow])
+  dirFiles <- lapply(byDir, function(dirUrl) {
+    prefix <- .dirPrefix(dirUrl)
+    rest <- substring(fileUrls, nchar(prefix) + 1L)
+    hit <- !is.na(fileUrls) & startsWith(fileUrls, prefix) & nzchar(rest) &
+      !grepl("/", rest, fixed = TRUE)
+    data.frame(name = ifelse(!is.na(fileNames[hit]) & nzchar(fileNames[hit]),
+                             fileNames[hit], basename2(fileUrls[hit])),
+               url = fileUrls[hit], size = rep(NA_real_, sum(hit)),
+               stringsAsFactors = FALSE)
+  })
+
   fn <- function(url, filename) {
     # Primary: match on the basename of the resolved filename (a single file). A
     # length != 1 `filename` (e.g. a Drive directory of several files) has no
@@ -921,7 +1162,31 @@ makeUrlRemap <- function(manifest) {
   # attribute, since the remap function's contract returns a single file URL.
   # `.driveDirRemap()` reads it to enumerate a Drive folder from the bucket.
   attr(fn, "byDir") <- byDir
+  attr(fn, "dirFiles") <- dirFiles
   fn
+}
+
+# The file-URL prefix (with trailing "/") that a dir row's `url` stands for: for a
+# listing URL `<base>/?prefix=<key>&delimiter=/` it is `<base>/<decoded key>`;
+# otherwise the url itself.
+.dirPrefix <- function(dirUrl) {
+  q <- regmatches(dirUrl, regexec("^([^?]*)\\?(?:.*&)?prefix=([^&]*)", dirUrl))[[1]]
+  prefix <- if (length(q)) paste0(q[[2]], utils::URLdecode(q[[3]])) else dirUrl
+  if (endsWith(prefix, "/")) prefix else paste0(prefix, "/")
+}
+
+# The files of a manifest-remapped Drive folder `url` as name/url/size: the
+# manifest's own file rows under the dir row's prefix when there are any (so a
+# bucket that denies anonymous ListBucket still works), otherwise the bucket
+# listing at `listUrl`.
+.mirrorDirFiles <- function(url, listUrl, fn = .urlRemapFn(),
+                            verbose = getOption("reproducible.verbose", 1)) {
+  mf <- attr(fn, "dirFiles", exact = TRUE)[[.extractDriveId(url)]]
+  fromManifest <- NROW(mf) > 0L
+  messagePreProcess("Listing Google Drive folder from its mirror (no auth)",
+                    if (fromManifest) " using the urlRemap manifest" else "",
+                    ":\n  ", url, "\n  -> ", listUrl, verbose = verbose)
+  if (fromManifest) mf else .bucketDirList(listUrl, verbose = verbose)
 }
 
 # The bucket prefix-listing URL for a Drive folder `url`, from the active
@@ -1018,14 +1283,11 @@ listGoogleDriveFolder <- function(url, pattern = NULL,
                                   verbose = getOption("reproducible.verbose", 1)) {
   listUrl <- .driveDirRemap(url)
   if (!is.na(listUrl)) {
-    messagePreProcess("Listing Google Drive folder from its mirror (no auth):\n  ",
-                      url, "\n  -> ", listUrl, verbose = verbose)
-    bf <- .bucketDirList(listUrl, verbose = verbose)
+    bf <- .mirrorDirFiles(url, listUrl, verbose = verbose)
     out <- data.table::data.table(name = bf$name, id = NA_character_, url = bf$url)
   } else {
     .requireNamespace("googledrive", stopOnFALSE = TRUE)
-    d <- as.data.table(googledrive::with_drive_quiet(
-      googledrive::drive_ls(googledrive::as_id(url))))
+    d <- as.data.table(googledrive::with_drive_quiet(.gdriveLsFolder(url)))
     out <- data.table::data.table(
       name = d$name, id = d$id,
       url = paste0("https://drive.google.com/file/d/", d$id))
@@ -1146,7 +1408,8 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   if (isTRUE(applyRemap)) {
     filename <- if (haveTarget) basename2(targetFile) else basename2(url)
     remappedUrl <- .applyUrlRemap(url, filename, verbose = verbose)
-    wasRemapped <- !identical(remappedUrl, url)
+    ## a url remapped earlier (prepInputs()/preProcess() remap before downloading) maps to itself here
+    wasRemapped <- !identical(remappedUrl, url) || url %in% .pkgEnv[["remappedUrls"]]
     url <- remappedUrl
   }
 
@@ -1187,6 +1450,11 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   messagePreProcess("Downloading ", url, " ...", verbose = verbose)
 
   needDwnFl <- TRUE # this will try download.file if no httr2 or httr2 fails
+  ## The body goes to a temporary name beside `destFile` and is renamed onto it only once it is
+  ## known to be complete. Written straight to `destFile`, an attempt that died part-way left a
+  ## short file at the final name for the next step to pick up.
+  partFile <- tempfile(pattern = paste0(".", bn, "."), tmpdir = destinationPath, fileext = ".part")
+  on.exit(unlink(partFile), add = TRUE)
   # R version 4.1.3 doesn't have httr2 that can do these steps; httr2 is too old, I believe
 
   if (.requireNamespace("httr2") && .requireNamespace("curl")) {
@@ -1204,8 +1472,16 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
         httr2::req_options(
           connecttimeout = as.integer(getOption("reproducible.connecttimeout", 30L))[1]
         )
-      if (i == 1) # only try on first run through, in case this is the cause of failure; which it is on some sites
-        req <- req |> httr2::req_user_agent(getOption("reproducible.useragent"))
+      ## GitHub answers 618 ("jwt:expired") when the signed redirect of a release asset has expired;
+      ## a fresh request to the same url gets a new one. httr2's default retries only 429 and 503.
+      req <- req |> httr2::req_retry(
+        max_tries = 3L,
+        is_transient = function(resp) httr2::resp_status(resp) %in% c(429L, 503L, 618L),
+        backoff = function(i) i
+      )
+      ua <- .dlUserAgent(i)
+      if (!is.null(ua))
+        req <- req |> httr2::req_user_agent(ua)
       # Progress reporting. httr2::req_progress() draws a cli progress bar, which
       # is great in a dynamic terminal but emits *nothing* in non-interactive /
       # non-dynamic sessions (logged runs, CI, a SpaDES simInit) -- so a large
@@ -1232,17 +1508,56 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
       #   in a path, and a CDN that versions by `@` -- jsDelivr's
       #   /gh/user/repo@ref/file -- then answers 400 Invalid URL.
       reqq <- req
-      resp <- if (streamProg) {
-        .dlHttr2Stream(reqq, destFile, verbose = verbose)
-      } else {
-        reqq |> httr2::req_perform(path = destFile)
+      resp <- tryCatch(
+        if (streamProg) {
+          .dlHttr2Stream(reqq, partFile, verbose = verbose)
+        } else {
+          reqq |> httr2::req_perform(path = partFile)
+        },
+        httr2_http = function(e) {
+          # A Cloudflare browser check needs JavaScript; no retry or user agent
+          # gets past it, so say so instead of reporting a generic HTTP error.
+          if (identical(httr2::resp_header(e$resp, "cf-mitigated"), "challenge")) {
+            unlink(partFile)
+            stop(.txtBrowserChallenge, call. = FALSE)
+          }
+          stop(e)
+        },
+        error = function(e) {
+          # The transfer died part-way through the body (e.g. curl error 18
+          # "transfer closed with outstanding read data remaining", or 92, an
+          # HTTP/2 stream reset): some servers cut every connection at a fixed
+          # byte count. If bytes arrived and the server takes Range requests,
+          # fetch the rest instead of failing. Otherwise the error stands.
+          if (isTRUE(file.size(partFile) > 0) &&
+              .dlResume(url, partFile, verbose = verbose)) {
+            return(NULL)
+          }
+          stop(e)
+        }
+      )
+      if (is.null(resp)) { # cut short, then completed by .dlResume()
+        if (!.renameOver(partFile, destFile))
+          stop("Download of ", url, " could not be moved into place at ", destFile, call. = FALSE)
+        needDwnFl <- FALSE
+        break
       }
       # Detect an HTML "Request Rejected" page (some servers return it with HTTP
       # 200). For the streamed path read only the head of the file rather than the
       # whole (possibly multi-GB) body into a string.
-      a <- if (streamProg) .dlRejectionProbeFile(destFile) else httr2::resp_body_string(resp)
+      a <- if (streamProg) .dlRejectionProbeFile(partFile) else httr2::resp_body_string(resp)
       isRjcted <- grepl("Request Rejected", a)
       if (!isTRUE(any(isRjcted)) && !httr2::resp_is_error(resp)) {
+        tryCatch(.dlCheckSize(partFile, resp, url), error = function(e) {
+          # fewer bytes than Content-Length, without a transfer error: resume as above
+          got <- file.size(partFile)
+          expected <- suppressWarnings(as.numeric(httr2::resp_header(resp, "content-length")))
+          if (!(isTRUE(got > 0) && isTRUE(got < expected) &&
+                .dlResume(url, partFile, size = expected, verbose = verbose)))
+            stop(e)
+        })
+        if (!.renameOver(partFile, destFile))
+          stop("Download of ", url, " could not be moved into place at ", destFile, call. = FALSE)
         needDwnFl <- FALSE
         break
       }
@@ -1252,9 +1567,11 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   }
 
   if (needDwnFl) {
-    out <- try(download.file(url, destfile = destFile))
-    if (is(out, "try-error")) {
-      unlink(destFile)
+    ua <- .dlUserAgent(3L)
+    out <- try(if (is.null(ua)) download.file(url, destfile = partFile, mode = "wb")
+               else download.file(url, destfile = partFile, mode = "wb", headers = c("User-Agent" = ua)))
+    if (is(out, "try-error") || !.renameOver(partFile, destFile)) {
+      unlink(partFile)
       stop(.txtDownloadFailedFn("httr2"))
       # stop("Download failed; try rerunning after installing 'httr2' package.")
     }
@@ -1262,6 +1579,18 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 
   list(destFile = destFile)
 }
+
+## The user agent for try `i` of dlGeneric(). With the package default, only the first try sends it: some sites
+## refuse it, so later tries go without. A user agent the user set is sent on every try: a site that needs it
+## (NRCan's download host answers 403 to a .tif without a browser one) would otherwise refuse each retry.
+## (The download.file() fallback passes it in `headers`, which methods "wget" and "curl" ignore.)
+.dlUserAgent <- function(i) {
+  ua <- getOption("reproducible.useragent")
+  if (is.null(ua)) return(NULL)
+  if (i == 1L || !identical(ua, .defaultUserAgent)) ua else NULL
+}
+
+.defaultUserAgent <- "https://github.com/PredictiveEcology/reproducible"
 
 #' Stream an httr2 download to a file, reporting progress via `messagePreProcess`
 #'
@@ -1303,8 +1632,8 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
     writeBin(chunk, con)
     got <- got + length(chunk)
     now <- Sys.time()
-    if (as.numeric(now - lastMsg) >= interval) {
-      elapsed <- as.numeric(now - t0)
+    if (as.numeric(difftime(now, lastMsg, units = "secs")) >= interval) {
+      elapsed <- as.numeric(difftime(now, t0, units = "secs"))
       pct <- if (!is.na(total)) paste0(" (", round(100 * got / total), "%)") else ""
       rate <- if (elapsed > 0) paste0(" | ", .humanBytes(got / elapsed), "/s") else ""
       messagePreProcess("  downloaded ", .humanBytes(got), totTxt, pct, rate, verbose = verbose)
@@ -1314,6 +1643,12 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   }
   close(con)
   conOpen <- FALSE
+  ## writeBin() only warns when a write fails (a full disk, a quota), so the loop above runs to
+  ## the end of the body while the file stops growing. The file must hold what was received.
+  onDisk <- file.size(destFile)
+  if (!isTRUE(onDisk == got))
+    stop("Download incomplete: received ", got, " bytes but only ", onDisk,
+         " were written to ", destFile, " (is the disk full?)", call. = FALSE)
   # Only emit the closing line if we already reported progress, i.e. the download
   # ran longer than one interval. Fast/instant downloads (e.g. a local `file://`
   # source, as in the test fixtures) then stay completely silent -- matching the
@@ -1321,9 +1656,125 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   # while genuinely long downloads still get periodic lines plus this summary.
   if (isTRUE(shownAny)) {
     messagePreProcess("  downloaded ", .humanBytes(got), totTxt, " in ",
-                      round(as.numeric(Sys.time() - t0), 1), "s", verbose = verbose)
+                      round(as.numeric(difftime(Sys.time(), t0, units = "secs")), 1), "s",
+                      verbose = verbose)
   }
   resp
+}
+
+#' Finish a download that was cut short, with HTTP Range requests
+#'
+#' Some servers end every connection after a fixed number of bytes, so a large
+#' file never arrives in one transfer, however often it is retried. When the
+#' server advertises `Accept-Ranges: bytes` (see [.probeRange()]), this asks for
+#' the missing tail, `Range: bytes=<size of partFile>-`, and appends it to
+#' `partFile`; a tail that is itself cut short is resumed again, up to
+#' `getOption("reproducible.download.resumeTries", 5L)` requests in all. One
+#' connection at a time. Only a `206` whose `Content-Range` starts at the first
+#' missing byte is appended: a `200` (the server ignored the range, or, with
+#' `If-Range`, the file changed) or any other answer ends the attempt, and the
+#' caller reports the original failure.
+#'
+#' @param url The URL being downloaded.
+#' @param partFile The partial download; appended to.
+#' @param size The full size in bytes, if known (e.g. the `Content-Length` of
+#'   the first response). Must agree with the server's answer to a HEAD request.
+#' @param verbose Numeric verbosity level.
+#' @return `TRUE` if `partFile` now holds the full `size` bytes, else `FALSE`.
+#' @noRd
+.dlResume <- function(url, partFile, size = NA_real_,
+                      verbose = getOption("reproducible.verbose", 1)) {
+  tries <- suppressWarnings(as.integer(getOption("reproducible.download.resumeTries", 5L))[1])
+  if (is.na(tries) || tries < 1L) return(FALSE)
+  if (!(.requireNamespace("httr2") && .requireNamespace("curl"))) return(FALSE)
+  info <- .probeRange(url, verbose = verbose)
+  if (!isTRUE(info$acceptRanges) || !isTRUE(info$size > 0)) return(FALSE)
+  size <- as.numeric(size)[1]
+  if (!is.na(size) && !isTRUE(size == info$size)) return(FALSE)
+  size <- info$size
+  ## If-Range makes a server send the whole (changed) file with 200, not a mismatched tail;
+  ## only a strong validator is allowed there
+  etag <- info$etag
+  if (!is.null(etag) && (startsWith(etag, "W/") || !nzchar(etag))) etag <- NULL
+
+  for (k in seq_len(tries)) {
+    have <- file.size(partFile)
+    if (is.na(have) || have <= 0 || have >= size) break
+    messagePreProcess("Download stopped at ", .humanBytes(have), " of ", .humanBytes(size),
+                      "; requesting the rest (", k, " of ", tries, ") ...", verbose = verbose)
+    appended <- .dlAppendTail(url, partFile, from = have, etag = etag, verbose = verbose)
+    if (!isTRUE(appended)) return(FALSE)
+  }
+  isTRUE(file.size(partFile) == size)
+}
+
+#' Append the body of a `206` answer to a partial download
+#'
+#' Helper of [.dlResume()]: requests `url` from byte `from` (with `If-Range:
+#' etag` when given) into a temporary file beside `partFile`, and appends that
+#' to `partFile` only if the answer is `206` and its `Content-Range` starts at
+#' `from`. `curl::curl_fetch_disk()` keeps every byte received before a
+#' transfer error, so a tail that is cut short again is appended as far as it
+#' got.
+#' @return `TRUE` if the answer was a matching `206` (its body, possibly
+#'   incomplete, appended), `FALSE` otherwise (nothing written).
+#' @noRd
+.dlAppendTail <- function(url, partFile, from, etag = NULL,
+                          verbose = getOption("reproducible.verbose", 1)) {
+  h <- curl::new_handle()
+  curl::handle_setopt(
+    h, followlocation = TRUE,
+    connecttimeout = as.integer(getOption("reproducible.connecttimeout", 30L))[1],
+    timeout = as.integer(getOption("reproducible.timeout", 12000))[1]
+  )
+  ua <- getOption("reproducible.useragent")
+  if (!is.null(ua)) curl::handle_setopt(h, useragent = ua)
+  hdrs <- list(Range = paste0("bytes=", format(from, scientific = FALSE), "-"))
+  if (!is.null(etag)) hdrs[["If-Range"]] <- etag
+  curl::handle_setheaders(h, .list = hdrs)
+  tailFile <- paste0(partFile, ".tail")
+  on.exit(unlink(tailFile), add = TRUE)
+  err <- tryCatch({
+    curl::curl_fetch_disk(url, tailFile, handle = h)
+    NULL
+  }, error = function(e) e)
+  d <- curl::handle_data(h)
+  cr <- curl::parse_headers_list(d$headers)[["content-range"]]
+  start <- if (is.null(cr)) NA_real_ else
+    suppressWarnings(as.numeric(sub("^bytes\\s+([0-9]+)-.*$", "\\1", cr)))
+  if (!identical(as.integer(d$status_code), 206L) || !isTRUE(start == from)) {
+    messagePreProcess("  the server answered ",
+                      if (isTRUE(d$status_code > 0)) d$status_code else conditionMessage(err),
+                      if (!is.null(cr)) paste0(" (Content-Range: ", cr, ")"),
+                      " instead of 206 from byte ", format(from, scientific = FALSE),
+                      "; not resuming.", verbose = verbose)
+    return(FALSE)
+  }
+  if (isTRUE(file.size(tailFile) > 0) && !isTRUE(file.append(partFile, tailFile)))
+    stop("Could not append the rest of the download to ", partFile, call. = FALSE)
+  if (!is.null(err)) messagePreProcess("  ", conditionMessage(err), verbose = verbose)
+  TRUE
+}
+
+#' Stop if a downloaded file is shorter or longer than the server said
+#'
+#' The size is checked only when the server sent a `Content-Length` for the body as stored,
+#' i.e. with no `Content-Encoding` (curl decompresses an encoded body, so its length differs).
+#' @param file The downloaded file.
+#' @param resp The httr2 response it came from.
+#' @param url For the message.
+#' @return `NULL`, invisibly; called for its error.
+#' @noRd
+.dlCheckSize <- function(file, resp, url) {
+  enc <- httr2::resp_header(resp, "content-encoding")
+  if (!is.null(enc) && !identical(tolower(enc), "identity")) return(invisible(NULL))
+  expected <- suppressWarnings(as.numeric(httr2::resp_header(resp, "content-length")))
+  if (length(expected) != 1L || is.na(expected)) return(invisible(NULL))
+  got <- file.size(file)
+  if (!isTRUE(got == expected))
+    stop("Download of ", url, " is incomplete: ", got, " bytes written, but the server sent ",
+         "Content-Length ", expected, call. = FALSE)
+  invisible(NULL)
 }
 
 #' Read the head of a just-downloaded file to detect an HTML rejection page
@@ -1412,8 +1863,8 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 #'
 #' @param url The URL to probe.
 #' @param verbose Numeric verbosity level.
-#' @return A list with `size` (numeric, bytes or `NA`) and `acceptRanges`
-#'   (logical).
+#' @return A list with `size` (numeric, bytes or `NA`), `acceptRanges`
+#'   (logical) and `etag` (the `ETag` header, or `NULL`).
 #' @keywords internal
 #' @rdname dot-probeRange
 .probeRange <- function(url, verbose = getOption("reproducible.verbose", 1)) {
@@ -1436,6 +1887,7 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   }
   cl <- httr2::resp_header(resp, "content-length")
   ar <- httr2::resp_header(resp, "accept-ranges")
+  out$etag <- httr2::resp_header(resp, "etag")
   if (!is.null(cl)) {
     out$size <- suppressWarnings(as.numeric(cl))
   }
@@ -1733,6 +2185,50 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   startsWith(nms, paste0(base, ".")) | filePathSansExt(nms) %in% filePathSansExt(base)
 }
 
+# Which files of a Google Drive folder url to fetch (a logical over `nms`, the folder's file
+# names). An `archive` in the folder is fetched alone. A `targetFile` comes with its companions as
+# `alsoExtract` says for a url (see ?prepInputs): NULL or "similar", the files sharing its name
+# without the extension; NA or "none", it alone; "all", the whole folder; other values, those
+# files, each also tried as a regular expression. With neither, the whole folder, or the files
+# `alsoExtract` matches. A folder can hold many large files unrelated to the one asked for.
+.gdriveFolderKeep <- function(nms, archive = NULL, targetFile = NULL, alsoExtract = NULL) {
+  if (length(archive) && any(nms %in% basename2(archive)))
+    return(nms %in% basename2(archive))
+  everything <- rep(TRUE, length(nms))
+  matching <- function(ae) seq_along(nms) %in% unlist(lapply(ae, grep, x = nms))
+  if (!length(targetFile)) {
+    ae <- alsoExtract[!is.na(alsoExtract)]
+    if (!length(ae) || identical(ae, "all")) return(everything)
+    return(matching(ae))
+  }
+  target <- basename2(targetFile)
+  if (!length(alsoExtract) || identical(alsoExtract[1], "similar"))
+    return(.similarTo(nms, target))
+  if (anyNA(alsoExtract) || identical(alsoExtract[1], "none"))
+    return(nms %in% target)
+  if (identical(alsoExtract[1], "all"))
+    return(everything)
+  nms %in% c(target, basename2(alsoExtract)) | matching(alsoExtract)
+}
+
+# The files in a Google Drive folder. googledrive::drive_ls() lists a folder on a shared drive
+# through that drive, which fails ("Shared drive not found") for an account that can open the
+# folder but is not a member of the drive. A search of every drive the account can see then
+# finds the folder's files; if that fails too, drive_ls()'s error is the one raised.
+# The one place a folder is listed (.gdriveMetadataOnline(), listGoogleDriveFolder()); `shared_drive`
+# is passed to drive_ls().
+.gdriveLsFolder <- function(url, shared_drive = NULL) {
+  id <- googledrive::as_id(url)
+  tryCatch(.gdriveRetry(googledrive::drive_ls(id, shared_drive = shared_drive)), error = function(e) {
+    found <- tryCatch(
+      .gdriveRetry(googledrive::drive_find(q = sprintf("'%s' in parents", id), corpus = "allDrives")),
+      error = function(e2) NULL
+    )
+    if (is.null(found)) stop(e)
+    found
+  })
+}
+
 # GitHub cannot list a directory in any form a link parser can read: the file
 # browser at github.com/OWNER/REPO/tree/... is a React app whose markup holds no
 # usable hrefs, and raw.githubusercontent 404s on a directory outright. Its
@@ -1898,6 +2394,16 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
     found <- stats::setNames(paste0(parent, cand)[ok], cand[ok])
   }
   found <- found[names(found) != base]
+  # A companion is something needed to read `targetFile` -- a `.tfw`, `.prj`,
+  #   `.aux.xml`. An archive sitting beside a plain file is different data that
+  #   happens to share the stem (`rasterTest.tif` next to `rasterTest.zip`), and
+  #   once fetched it is handed down the pipeline as an archive to extract from,
+  #   which is where LandR's CI died. Keep archive siblings only when the target
+  #   itself is an archive.
+  if (is.null(.isArchive(base))) {
+    arch <- .isArchive(names(found))
+    if (length(arch)) found <- found[!names(found) %in% arch]
+  }
   if (length(found)) {
     messagePreProcess("alsoExtract = 'similar': also fetching ",
                       paste(names(found), collapse = ", "), verbose = verbose)
@@ -1944,6 +2450,11 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 #' @param messSkipDownload The character string text to pass to messaging if download skipped
 #' @param checkSums TODO
 #' @param fileToDownload TODO
+#' @param overwrite Passed to `googledrive::drive_download()`, which writes into a temporary
+#'   directory; it does not decide what is downloaded. A downloaded file always replaces an
+#'   existing file of the same name, because it is only downloaded when that file is missing
+#'   or fails its checksum.
+#' @param purge `7` fetches every file of a Google Drive folder `url` again; see [prepInputs()].
 #' @inheritParams loadFromCache
 #' @inheritParams prepInputs
 #' @inheritParams preProcess
@@ -1951,7 +2462,7 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
                            fileToDownload, messSkipDownload,
                            destinationPath, overwrite, needChecksums, .tempPath, preDigest,
-                           alsoExtract = "similar",
+                           alsoExtract = "similar", purge = FALSE,
                            verbose = getOption("reproducible.verbose", 1), .callingEnv = parent.frame(),
                            ...) {
   dots <- list(...)
@@ -1964,7 +2475,7 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
 
   noTargetFile <- is.null(targetFile) || length(targetFile) == 0
   if (missing(.tempPath)) {
-    .tempPath <- tempdir2(rndstr(1, 6))
+    .tempPath <- .downloadStagingDir(destinationPath)
     on.exit(
       {
         unlink(.tempPath, recursive = TRUE)
@@ -2017,7 +2528,15 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
         }
 
         if (is.call(dlFun)) {
-          out <- try(eval(dlFun, envir = .callingEnv), silent = TRUE)
+          # `targetFile` and `destinationPath` as prepInputs is using them (the shared store when
+          #   `reproducible.destinationPathShared` is set), then `...`; other names resolve
+          #   from `.callingEnv` by normal lexical scoping
+          env0 <- new.env(parent = .callingEnv)
+          env0$targetFile <- targetFile
+          env0$destinationPath <- destinationPath
+          list2env(list(...), env0)
+          out <- try(eval(dlFun, envir = env0), silent = TRUE)
+          # on any failure, search the calling frames as before
           if (is(out, "try-error")) {
             sfs <- sys.frames()
             for (i in seq_along(sfs)) {
@@ -2050,6 +2569,11 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
 
         }
 
+        if (is(out, "try-error")) {
+          # never save the error object as if it were the downloaded file
+          stop("dlFun '", substr(deparse1(dlFunName), 1, 60), "' failed for targetFile '",
+               paste(targetFile, collapse = ", "), "': ", sub("^Error in [^:]*: |^Error : ", "", out))
+        }
         needSave <- !is.null(out) # TRUE
         if (noTargetFile) {
           # recursive gets rid of directories
@@ -2074,7 +2598,7 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
         if (needSave) {
           if (!file.exists(destFile)) {
             out2 <- .wrap(out, preDigest = preDigest)
-            saveRDS(out2, file = destFile)
+            saveViaTemp(out2, destFile, writer = saveRDS)
           }
         }
         downloadResults <- list(out = out, destFile = normPath(destFile), needChecksums = 2)
@@ -2100,35 +2624,34 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
           fromMirror <- !is.na(dirListUrl)
           if (fromMirror || isGoogleDriveDirectory(url)) {
             if (fromMirror) {
-              messagePreProcess("Listing Google Drive folder from its mirror (no auth):\n  ",
-                                url, "\n  -> ", dirListUrl, verbose = verbose)
-              bf <- .bucketDirList(dirListUrl, verbose = verbose)
+              bf <- .mirrorDirFiles(url, dirListUrl, verbose = verbose)
               drive_files <- data.frame(name = bf$name, id = bf$url,
                                         stringsAsFactors = FALSE)
             } else {
-              drive_files <- googledrive::drive_ls(googledrive::as_id(url))
+              drive_files <- .gdriveLsFolder(url)
             }
-            if (!is.null(alsoExtract) && length(alsoExtract) > 0) {
-              fileIndex <- seq_len(NROW(drive_files))
-              if (length(alsoExtract) > 1)
-                fileIndex <- sapply(alsoExtract, function(ae) grep(pattern = ae, drive_files$name)) |>
-                  as.vector()
-              else {
-                if (!identical("all", alsoExtract))
-                  fileIndex <- grep(pattern = alsoExtract, drive_files$name)
-              }
-              drive_files <- drive_files[fileIndex, ]
+            drive_files <- drive_files[.gdriveFolderKeep(drive_files$name, archive, targetFile, alsoExtract), ,
+                                       drop = FALSE]
+
+            ## Which files of the folder to fetch follows the rules for a single file: one
+            ## already in destinationPath whose CHECKSUMS.txt row matches is kept; one that is
+            ## missing, or does not match, is fetched and replaces the local copy. This used to
+            ## go by file name alone, with `overwrite` as the switch to fetch again. purge = 7
+            ## fetches them all.
+            refetchAll <- isTRUE(as.integer(purge) == 7L)
+            keep <- rep(FALSE, NROW(drive_files))
+            present <- drive_files$name %in% dir(destinationPath)
+            csf <- identifyCHECKSUMStxtFile(destinationPath)
+            if (!refetchAll && any(present) && file.exists(csf)) {
+              cs <- Checksums(path = destinationPath, write = FALSE, checksumFile = csf,
+                              files = drive_files$name[present], verbose = verbose - 1)
+              keep <- drive_files$name %in% cs$expectedFile[cs$result %in% "OK"]
             }
-
-            existingFiles <- drive_files$name %in% dir(destinationPath)
-            if (any(existingFiles)) {
-              messagePreProcess("Local version of files exists")
-              if (isFALSE(overwrite)) {
-                drive_files <- drive_files[!existingFiles, ]
-                messagePreProcess("Overwrite is FALSE; only getting new ones:\n",
-                                  paste0(drive_files$name, collapse = "\n"))
-
-              }
+            if (any(keep)) {
+              messagePreProcess("Keeping file(s) already in destinationPath that match CHECKSUMS.txt:\n",
+                                paste0(drive_files$name[keep], collapse = "\n"), verbose = verbose)
+              filenamesAlreadyHave <- makeAbsolute(drive_files$name[keep], destinationPath)
+              drive_files <- drive_files[!keep, , drop = FALSE]
             }
 
             ids <- drive_files$id
@@ -2154,6 +2677,20 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
                                       needChecksums = max(vapply(downloadResults, function(x) x$needChecksums, FUN.VALUE = numeric(1))))
             } else {
               downloadResults <- list(destFile = character(), needChecksums = 0)
+            }
+            if (refetchAll && NROW(drive_files)) {
+              ## Everything is downloaded, so the fresh copies replace those in destinationPath
+              ## below. Drop the old rows so the fresh copies are recorded rather than rejected.
+              ## The stash copies are replaced too, so none is reused -- but not unlinked first:
+              ## other processes read them, and a path must not go missing while they do.
+              sharedRoots <- .getDestinationPathShared()
+              for (csfi in unique(identifyCHECKSUMStxtFile(c(destinationPath, sharedRoots))))
+                if (file.exists(csfi)) .removeChecksumsRows(csfi, drive_files$name)
+              if (!is.null(sharedRoots)) {
+                stashed <- file.path(sharedRoots, drive_files$name)
+                stashToReplace <- stashed[normPath(stashed) != normPath(file.path(destinationPath, drive_files$name)) &
+                                            file.exists(stashed)]
+              }
             }
 
           } else {
@@ -2262,19 +2799,11 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
       )) || testFTD) {
         # basename2 is OK because the destFile will be flat; it is just archive extraction that needs to allow nesting
         desiredPath <- makeAbsolute(basename2(downloadResults$destFile), destinationPath)
-        desiredPathExists <- file.exists(desiredPath)
-        if (any(desiredPathExists) && !isTRUE(overwrite)) {
-          stopMess <- paste(desiredPath, " already exists and overwrite = FALSE; would you like to overwrite anyway? Y or N:  ")
-          if (interactive()) {
-            interactiveRes <- readline(stopMess)
-            if (startsWith(tolower(interactiveRes), "y")) {
-              overwrite <- TRUE
-            }
-          }
-          if (!identical(overwrite, TRUE)) {
-            stop(targetFile, " already exists at ", desiredPath, ". Use overwrite = TRUE?")
-          }
-        }
+        ## An existing file at desiredPath is replaced. downloadFile() only downloads when the
+        ## CHECKSUMS.txt check finds the local copy missing or not matching (missingFiles()),
+        ## so a file already here is stale or damaged and the fresh download must take its
+        ## place. This used to stop unless `overwrite = TRUE`, which prepInputs() took from its
+        ## `writeTo` argument: a damaged local file could not be repaired by re-running.
 
         # Try hard link first -- the only type that R deeply recognizes
         # if that fails, fall back to copying the file.
@@ -2291,6 +2820,11 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
         # if (isFALSE(result)) {
         #   result <- file.copy(downloadResults$destFile, desiredPath)
         # }
+
+        if (exists("stashToReplace", inherits = FALSE) && length(stashToReplace)) {
+          hardLinkOrCopy(makeAbsolute(basename2(stashToReplace), destinationPath), stashToReplace,
+                         verbose = verbose - 3)
+        }
 
         tmpFile <- makeRelative(downloadResults$destFile, dirname(downloadResults$destFile))
         downloadResults$destFile <- makeAbsolute(tmpFile, destinationPath)
@@ -2345,45 +2879,14 @@ assessGoogle <- function(url, archive = NULL, targetFile = NULL,
   # "Anyone with the link" file -- and the metadata read happens before (so
   # defeats) the no-auth download path.
   .gdrivePrepareAuth(url, team_drive = team_drive, verbose = verbose)
+  on.exit(.gdriveRestoreAuth(), add = TRUE)
 
-  # Cache the drive_get / drive_ls result indefinitely. The Cache key
-  # includes the URL/ID, so each distinct file pays one API hit ever per
-  # cachePath; subsequent calls (in-memory or on-disk) are near-instant.
-  # Without this, .guessAtFile (and therefore the very first phase of
-  # pp_resolve_files) hits the Google Drive API on every call, ~1-2 s of
-  # latency that the sidecar fast-path further down the pipeline cannot
-  # recover.
-  #
-  # Do NOT wrap the inner call in `quote(...)`: Cache's digest treats a
-  # `quote(...)` expression as opaque text and never resolves the `url`
-  # symbol against the calling frame, so every URL collides on the same
-  # cache key and the first-cached fileAttr is returned for every later
-  # URL. retry() captures its `expr` argument with substitute() and works
-  # the same way whether or not it's wrapped in quote().
-  # if (is.null(archive) || is.na(archive)) {
-  fileAttr <- tryCatch({
-    if (isTRUE(isDirectory(url, FALSE))) {
-      Cache(
-        retry(retries = 1, googledrive::drive_ls(googledrive::as_id(url),
-                                                 shared_drive = team_drive)),
-        verbose = FALSE
-      )
-    } else {
-      if (packageVersion("googledrive") < "2.0.0") {
-        Cache(
-          retry(retries = 1, googledrive::drive_get(googledrive::as_id(url),
-                                                    team_drive = team_drive)),
-          verbose = FALSE
-        )
-      } else {
-        Cache(
-          retry(retries = 1, googledrive::drive_get(googledrive::as_id(url),
-                                                    shared_drive = team_drive)),
-          verbose = FALSE
-        )
-      }
-    }
-  }, error = function(e) .stopGoogleDriveAccess(url, e))
+  # Drive is asked on every call (so a changed remote file is seen); the answer is kept in the
+  # cache so this still works with no internet. See .gdriveMetadata().
+  fileAttr <- tryCatch(
+    .gdriveMetadata(url, shared_drive = team_drive, ls = isTRUE(isDirectory(url, FALSE)),
+                    verbose = verbose),
+    error = function(e) .stopGoogleDriveAccess(url, e))
 
   fileSize <- sapply(fileAttr$drive_resource, function(x) x$size)
   if (!is.null(unlist(fileSize))) {
@@ -2500,9 +3003,13 @@ dlErrorHandling <- function(failed, downloadResults, warns, messOrig, numTries, 
     } else {
       urlMessage <- url
     }
+    messCause <- if (any(grepl(.txtBrowserChallenge, c(downloadResults, messOrig), fixed = TRUE))) {
+      paste0(.txtBrowserChallenge, "\n")
+    } else {
+      "This may be a permissions issue. Please check the url and permissions are correct.\n"
+    }
     messCommon <- paste0(
-      "Download of ", url, " failed. This may be a permissions issue. ",
-      "Please check the url and permissions are correct.\n",
+      "Download of ", url, " failed. ", messCause,
       "If the url is correct, it is possible that manually downloading it will work. ",
       "To try this, with your browser, go to\n",
       urlMessage, ",\n ... then download it manually, give it this name: '", fileToDownload,
@@ -2654,10 +3161,11 @@ runDlFun <- function(args, dlFun) {
 #' unlink(tf)
 #'
 purgeChecksums <- function(checksumFile, fileToRemove) {
-  dt <- data.table::fread(checksumFile)
-  toPurge <- dt[file %in% fileToRemove]
-  dtNew <- dt[!toPurge, on = c("file", "checksum")]
-  data.table::fwrite(dtNew, file = checksumFile)
+  dt <- data.table::fread(checksumFile, colClasses = "character")
+  dtNew <- dt[!file %in% fileToRemove]
+  ## Written as Checksums() writes it. fwrite()'s commas made a CHECKSUMS.txt that Checksums()
+  ## (read.table(), whitespace-separated) read as one column named "file.checksum.filesize...".
+  writeChecksumsTable(as.data.frame(dtNew), checksumFile, dots = list())
 }
 
 download_resumable_httr2 <- function(file_name, local_path, gdriveDetails, fileSize = NULL,
@@ -2672,7 +3180,7 @@ download_resumable_httr2 <- function(file_name, local_path, gdriveDetails, fileS
 
     completed <- FALSE
     if (isGD) {
-      gdriveDetails <- googledrive::drive_get(file_name)
+      gdriveDetails <- .gdriveRetry(googledrive::drive_get(file_name))
     }
   } else {
     isGD <- TRUE
@@ -2835,7 +3343,7 @@ googledriveIDtoHumanURL <- function(id) {
 
 getRemoteFileSize <- function(isGD, url) {
   if (isGD) {
-    file <- googledrive::drive_get(url)
+    file <- .gdriveRetry(googledrive::drive_get(url))
     file_id <- file$id
     download_url <- googledriveIDtoDownloadURL(file_id)
     total_size <- as.numeric(file$drive_resource[[1]]$size)

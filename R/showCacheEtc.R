@@ -196,9 +196,18 @@ setMethod(
       }
 
       unlink(CacheStorageDir(x), recursive = TRUE)
+      unlink(CacheResultHashDir(x), recursive = TRUE)
 
       if (useDBI()) {
         unlink(file.path(x, "rasters"), recursive = TRUE)
+        ## a server database (e.g. Postgres) keeps its table when the local file is removed: empty it
+        if (!grepl("SQLite", class(if (is.null(conn)) drv else conn)[1])) {
+          connClear <- if (is.null(conn)) dbConnectAll(drv, cachePath = x) else conn
+          tbl <- CacheDBTableName(x, drv = drv)
+          if (DBI::dbExistsTable(connClear, tbl))
+            DBI::dbExecute(connClear, paste0("DELETE FROM ", DBI::dbQuoteIdentifier(connClear, tbl)))
+          if (is.null(conn)) DBI::dbDisconnect(connClear)
+        }
         unlink(CacheDBFile(x, drv = drv, conn = conn), recursive = TRUE, force = TRUE)
       }
 
@@ -226,11 +235,23 @@ setMethod(
       filesToRemove1 <- objsDT[grepl(pattern = "cacheRaster", tagKey)][[.cacheTableTagColName()]]
       filesToRemove2 <- objsDT[grepl(pattern = "origFilename|filesToLoad|filenamesInCache", tagKey)][[.cacheTableTagColName()]]
       filesToRemove2 <- normPath(file.path(CacheStorageDir(x), basename(filesToRemove2)))
-      filesToRemove3 <- dir(CacheStorageDir(x), full.names = TRUE)
+      cacheIdsToRm <- unique(objsDT[["cacheId"]])
+      ## Listing the whole storage folder costs O(files in the cache) (~45 s for 1.6M files), and
+      ##   `Cache(useCache = "overwrite")` does it for one id under the entry lock. For a few ids list only
+      ##   their files (1 id 1.3 s, 20 ids 3.3 s, 200 ids 31 s, whole folder 45 s on 1.6M files);
+      ##   from `.maxIdsForPatternListing` ids on, one full listing filtered in R is faster (see showCache).
+      ##   Ids are alphanumeric; if one is not, the pattern is not safe, so list everything.
+      onlyFewIds <- length(cacheIdsToRm) <= .maxIdsForPatternListing &&
+        all(grepl("^[0-9a-zA-Z]+$", cacheIdsToRm))
+      filesToRemove3 <- dir(CacheStorageDir(x), full.names = TRUE,
+                            pattern = if (onlyFewIds) paste0("^(", paste(cacheIdsToRm, collapse = "|"), ")[._]"))
 
       # Way faster to gsub for the cacheId, rather than greps
-      cacheIdsOfTheseFilenames <- gsub("^.*/([0-9a-zA-Z]+)\\..*$", "\\1", filesToRemove3)
-      cacheIdsToRm <- unique(objsDT[["cacheId"]])
+      ## An entry's files are `<cacheId>.<ext>` and its file-backed copies `<cacheId>_<name>`
+      ##   (filenameInCacheWPrefix()), so the id ends at the first `.` or `_`. Matching only `.` (since the
+      ##   speedup in 3e5b888b) left every `<cacheId>_*` file behind whenever the entry did not also tag it,
+      ##   e.g. file-backed objects inside a cached simList.
+      cacheIdsOfTheseFilenames <- gsub("^.*/([0-9a-zA-Z]+)[._].*$", "\\1", filesToRemove3)
       indicesToRm <- which(cacheIdsOfTheseFilenames %in% cacheIdsToRm)
       filesToRemove4 <- filesToRemove3[indicesToRm]
 
@@ -251,6 +272,11 @@ setMethod(
       # }) |> unlist() |> unname()
 
       filesToRemove <- unique(c(filesToRemove1, filesToRemove2, filesToRemove4))
+      ## `<cacheId>.lock` and `<cacheId>.tags.lock` match the pattern above, but they are held by a
+      ##   running Cache() (e.g. `useCache = "overwrite"` clears the entry it holds). Deleting one lets the
+      ##   next process lock a fresh file at that path while the holder is still inside. Only the holder
+      ##   removes a lock file, when it releases it (releaseLockFile()).
+      filesToRemove <- filesToRemove[!endsWith(unlist(filesToRemove), suffixLockFile())]
       # filebackedInRepo <- objsDT[grepl(pattern = "fromDisk", tagKey) &
       #                           grepl(pattern = "TRUE", get(.cacheTableTagColName()))]
       #
@@ -467,17 +493,18 @@ setMethod(
       objsDT <- list()
       while(is(objsDT, "list")) {
         # filOutside <- character()
-        objsDT <- tryCatch2(
+        objsDT <- {
           if (!is.null(cacheId)) {
             objsDT <- rbindlist(fill = TRUE, lapply(cacheId, function(fil) {
               showCacheFast(fil, cachePath = x,
                             drv = drv, conn = conn)
             }))
           } else {
-            dd <- dir(CacheStorageDir(x),
-                      pattern = paste(CacheDBFileSingleExt(cacheSaveFormat = .cacheSaveFormats), collapse = "|"),
-                      full.names = TRUE
-            )
+            ## one listing filtered in R: an alternation regex over a 1M-entry folder took ~10x longer
+            dd <- dir(CacheStorageDir(x))
+            isDBFile <- Reduce(`|`, lapply(CacheDBFileSingleExt(cacheSaveFormat = .cacheSaveFormats),
+                                            endsWith, x = dd))
+            dd <- file.path(CacheStorageDir(x), dd[isDBFile])
             lapplyFun <- lapply
             curFileInfo <- file.info(dd) |> setDT(keep.rownames = "filename")
 
@@ -539,8 +566,9 @@ setMethod(
                       if (identical(getOption("reproducible.cacheSaveFormat"), .qsFormat))
                         optForUndo <- options("reproducible.qsFormat" = .qsFormat)
                       on.exit(options(optForUndo), add = TRUE)
-                      saveFilesInCacheFolder(out, fts = fil, cachePath = x,
-                                             cacheId = cacheId)
+                      withLockFile(CacheTagLockFile(x, cacheId),
+                                   saveFilesInCacheFolder(out, fts = fil, cachePath = x,
+                                                          cacheId = cacheId))
 
                       return(out)
                     }
@@ -589,15 +617,8 @@ setMethod(
             scEnv$sc <- ret
             ret
 
-          }# , error = function(e) {
-          #   cacheId <- gsub(paste0(CacheDBFileSingleExt(), "|", cacheSaveFormat), "",
-          #                   basename(file))
-          #   filesToRm <- dir(dirname(file), pattern = cacheId, full.names = TRUE)
-          #   messageCache("The database file was corrupt; deleting Cache entry for ", cacheId,
-          #                   verbose = getOption("reproducible.verbose"))
-          #   unlink(filesToRm)
-          # }
-        )
+          }
+        }
       }
       if (NROW(objsDT) == 0) {
         return(.emptyCacheTable)
@@ -616,8 +637,15 @@ setMethod(
 
       dbTabNam <- CacheDBTableName(x, drv = drv)
       # tab <- dbReadTable(conn, dbTabNam)
+      qry <- paste0("SELECT * FROM \"", dbTabNam, "\"")
+      if (!is.null(cacheId)) {
+        ## only these entries, with the cacheId index: reading the whole table took 5 s on 500,000 entries
+        .ensureCacheIdIndex(conn, dbTabNam, x)
+        qry <- paste0("SELECT * FROM ", DBI::dbQuoteIdentifier(conn, dbTabNam),
+                      " WHERE \"cacheId\" IN (", .sqlValues(conn, cacheId), ")")
+      }
       res <- retry(retries = 250, exponentialDecayBase = 1.01, quote(
-        DBI::dbSendQuery(conn, paste0("SELECT * FROM \"", dbTabNam, "\""))
+        DBI::dbSendQuery(conn, qry)
       ))
       tab <- DBI::dbFetch(res)
       DBI::dbClearResult(res)
@@ -826,7 +854,7 @@ setMethod(
         userTags <- cacheFromList[artifact, on = .cacheTableHashColName()][
           !tagKey %in% c("format", "name", "date"), list(tagKey, tagValue)
         ]
-        outputToSave <- .wrap(outputToSave, cachePath = cacheTo, drv = drvTo, conn = connTo)
+        outputToSave <- .wrap(outputToSave, filebackedPath = cacheTo, drv = drvTo, conn = connTo)
         output <- saveToCache(cacheTo,
                               userTags = userTags, obj = outputToSave, cacheId = artifact,
                               drv = drvTo, conn = connTo
@@ -915,7 +943,7 @@ rmFromCloudFolder <- function(cloudFolderID, x, cacheIds, otherFiles,
     toDelete <- gdriveLs[isInCloud, ]
   }
   if (any(isInCloud)) {
-    retry(quote(googledrive::drive_rm(toDelete)))
+    .gdriveRetry(googledrive::drive_rm(toDelete))
   }
 
   return(invisible())
@@ -1130,6 +1158,13 @@ spawn_showCache_async <- function(
   showCache_fun  <- get("showCache", envir = ns)
   memoiseEnv_fun <- get("memoiseEnv", envir = ns)
 
+  ## The child saves its result here and exits. It must not send the result back through
+  ## mcparallel's pipe: an attached child stays alive until the parent collects it (and
+  ## blocks in the write itself once the result is larger than the pipe buffer), which a
+  ## batch job may never do. So the child is detached, and collect_showCache_async() polls
+  ## for this file instead.
+  resultFile <- tempfile("showCachePreWarm_", fileext = ".rds")
+
   # Build fork expression with injected function objects
   expr <- substitute({
     data.table::setDTthreads(1L)
@@ -1142,20 +1177,28 @@ spawn_showCache_async <- function(
     pkgEnv_child <- MEMOISEENV(cachePath = cp)
     sc <- pkgEnv_child[["shownCache"]][[cp]]
 
-    # mcparallel/mccollect: NULL should not be returned (reserved as error signal) [1](https://www.r-bloggers.com/2023/06/dofuture-a-better-foreach-parallelization-operator-than-dopar/)
-    if (is.null(sc)) {
+    res <- if (is.null(sc)) {
       structure(list(error = "shownCache was NULL in child", cachePath = cp),
                 class = "shownCache_error")
     } else {
       sc
     }
+    ## Write under a temporary name, then rename, so the parent never reads a partial file
+    SAVEVIATEMP(res, RF)
+    NULL
   }, list(
     cp = x,
+    RF = resultFile,
     SHOWCACHE = showCache_fun,
-    MEMOISEENV = memoiseEnv_fun
+    MEMOISEENV = memoiseEnv_fun,
+    SAVEVIATEMP = get("saveViaTemp", envir = ns)
   ))
 
-  job <- parallel::mcparallel(expr, name = paste0("showCache:", x), silent = silent)  # [1](https://www.r-bloggers.com/2023/06/dofuture-a-better-foreach-parallelization-operator-than-dopar/)
+  ## Detached: the child exits as soon as it has written resultFile (see above)
+  job <- parallel::mcparallel(expr, name = paste0("showCache:", x), silent = silent,
+                              detached = TRUE)
+  job <- structure(list(pid = job$pid, resultFile = resultFile),
+                   class = "showCachePreWarmJob")
   assign(x, job, envir = pkgEnv[["shownCache"]]$shownCache_jobs)
 
   invisible(job)
@@ -1184,22 +1227,20 @@ collect_showCache_async <- function(
   job <- get(x, envir = pkgEnv[["shownCache"]]$shownCache_jobs, inherits = FALSE)
 
   
-  # The warning occurs if the pid has already be deleted e.g., manually
-  suppressWarnings(
-    # Poll or wait for results
-    res_list <- parallel::mccollect(job, wait = wait, timeout = timeout)  # collect async results [1](https://www.rdocumentation.org/packages/parallel/versions/3.4.1/topics/mcparallel)[2](https://stat.ethz.ch/R-manual/R-devel/library/parallel/html/mcparallel.html)
-  )
-
-  # If still running, mccollect returns NULL (per docs)
-  if (is.null(res_list)) {
-    return(invisible(NULL))
+  ## The detached child writes its result to job$resultFile and exits; nothing comes back
+  ## through a pipe (see spawn_showCache_async()). Poll for that file for up to `timeout`
+  ## seconds (0: check once). `wait` is kept for callers of the former mccollect() version.
+  deadline <- Sys.time() + timeout
+  while (!file.exists(job$resultFile)) {
+    if (Sys.time() >= deadline) return(invisible(NULL))
+    Sys.sleep(0.05)
   }
+  sc <- readRDS(job$resultFile)
+  unlink(job$resultFile)
 
-  # Extract result (single job => first element)
-  sc <- res_list[[1]]
-
-  # If child reported an internal NULL issue, propagate as an error
+  # If the child reported an internal NULL issue, drop the job; the sync path does a full scan
   if (inherits(sc, "shownCache_error")) {
+    rm(list = x, envir = pkgEnv[["shownCache"]]$shownCache_jobs)
     return(invisible(NULL))
   }
 
@@ -1241,3 +1282,6 @@ collect_showCache_async <- function(
   }
   invisible(NULL)
 }
+
+## Up to this many cacheIds, clearCache() lists only their files instead of the whole storage folder.
+.maxIdsForPatternListing <- 20L

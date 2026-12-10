@@ -68,3 +68,40 @@ test_that(".robustDigest realizes deferred-string ALTREP for a stable cross-plat
   df2 <- df1; df2$p <- df2$p[]
   expect_identical(.robustDigest(df1), .robustDigest(df2))
 })
+
+test_that(".robustDigest of a file-backed SpatRaster depends on which bands its layers read", {
+  skip_if_not_installed("terra")
+  ## Two subsets of one file, given the same layer names, used to digest the same: the digest
+  ## had the file, the dimensions and the names, but not which bands the layers read. A cached
+  ## call that took either one returned the other's result (e.g. resampled hindcast years).
+  tf <- withr::local_tempfile(fileext = ".tif")
+  terra::writeRaster(terra::rast(nrows = 2, ncols = 2, nlyrs = 2, vals = 1:8), tf)
+  r <- terra::rast(tf)
+  a <- terra::subset(r, c(1, 1, 2))
+  b <- terra::subset(r, c(2, 2, 1))
+  names(a) <- names(b) <- paste0("year", 1:3)
+  expect_false(identical(terra::values(a), terra::values(b)))
+  expect_false(identical(.robustDigest(a), .robustDigest(b)))
+
+  ## a reordering of a whole file, under the file's own layer names
+  ro <- terra::subset(r, 2:1)
+  names(ro) <- names(r)
+  expect_false(identical(.robustDigest(ro), .robustDigest(r)))
+
+  ## the same two files, split differently: layers 1-2 of the first and 1 of the second, against
+  ## 1 of the first and 1-2 of the second
+  tf2 <- withr::local_tempfile(fileext = ".tif")
+  terra::writeRaster(terra::rast(nrows = 2, ncols = 2, nlyrs = 2, vals = 11:18), tf2)
+  r2 <- terra::rast(tf2)
+  x <- c(terra::subset(r, 1:2), terra::subset(r2, 1))
+  y <- c(terra::subset(r, 1), terra::subset(r2, 1:2))
+  names(x) <- names(y) <- paste0("L", 1:3)
+  expect_false(identical(.robustDigest(x), .robustDigest(y)))
+
+  ## every band of each file, in order, digests as the files themselves, however it was made
+  expect_identical(.robustDigest(terra::subset(r, 1:2)), .robustDigest(r))
+  both <- c(r, r2)
+  stacked <- terra::rast(c(tf, tf2))
+  names(both) <- names(stacked) <- paste0("L", 1:4)
+  expect_identical(.robustDigest(both), .robustDigest(stacked))
+})

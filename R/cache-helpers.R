@@ -103,7 +103,12 @@ setAs(from = "character", to = "Path", function(from) {
 #'        which appears to be much faster than the internal `file.copy` function.
 #'        Uses `/MIR` flag. Default `TRUE`.
 #'
-#' @param overwrite Passed to `file.copy`
+#' @param overwrite If `FALSE`, an existing destination is left as it is. The `file.copy` route (used
+#'        for a copy within one folder, a renamed file, or when `rsync` or `robocopy` is not used) writes
+#'        a temporary file beside the destination and renames it into place, so a process reading the
+#'        destination never sees it half-written and a hard link at the destination is replaced, not
+#'        written through. Modification times are kept. `overwrite = FALSE` is a check, then the
+#'        rename: it is not exclusive against another process writing the same destination.
 #'
 #' @param delDestination Logical, whether the destination should have any files deleted,
 #' if they don't exist in the source. This is `/purge` for robocopy and --delete for
@@ -149,7 +154,7 @@ copySingleFile <- function(from = NULL, to = NULL, useRobocopy = TRUE,
 
   if (!useFileCopy) {
     if (isWindows() && isTRUE(file.size(from) > 1e6)) {
-      if (!isTRUE(unique(dir.exists(to)))) toDir <- dirname(to) # extract just the directory part
+      toDir <- if (dir.exists(to)) to else dirname(to) # extract just the directory part
       robocopyBin <- tryCatch(Sys.which("robocopy"), warning = function(w) NA_character_)
 
       robocopy <- if (silent) {
@@ -186,7 +191,7 @@ copySingleFile <- function(from = NULL, to = NULL, useRobocopy = TRUE,
         # rsync can't handle file renaming on copy
         useFileCopy <- TRUE
       } else {
-        if (!dir.exists(to)) toDir <- dirname(to) # extract just the directory part
+        toDir <- if (dir.exists(to)) to else dirname(to) # extract just the directory part
         rsyncBin <- tryCatch(Sys.which("rsync"), warning = function(w) NA_character_)
         opts <- if (silent) " -a " else " -avP "
         # rsync command can't handle spaces file/dir names -- must protect them
@@ -199,10 +204,14 @@ copySingleFile <- function(from = NULL, to = NULL, useRobocopy = TRUE,
           "'", from, "' ", toDir, "/"
         )
 
-        # THe warnings here are being caught; and use file.copy
-        useFileCopy <- capture.output(system(rsync, intern = FALSE, ignore.stderr = TRUE, ignore.stdout = TRUE))
-        filesCopied <- file.exists(file.path(toDir, basename(from)))
-        useFileCopy <- any(!filesCopied)
+        # judge rsync by its exit status: a destination that existed before says nothing;
+        # no rsync on the PATH, or a failed rsync, falls back to file.copy
+        status <- if (nzchar(rsyncBin)) {
+          suppressWarnings(system(rsync, intern = FALSE, ignore.stderr = TRUE, ignore.stdout = TRUE))
+        } else {
+          1L
+        }
+        useFileCopy <- !identical(as.integer(status), 0L)
       }
     } else {
       useFileCopy <- TRUE
@@ -210,7 +219,10 @@ copySingleFile <- function(from = NULL, to = NULL, useRobocopy = TRUE,
   }
   if (isTRUE(useFileCopy)) {
     lapply(unique(dirname(to)), checkPath, create = create)
-    file.copy(from = from, to = to, overwrite = overwrite, recursive = FALSE)
+    if (dir.exists(to)) to <- file.path(to, basename(from))
+    if (overwrite || !file.exists(to)) {
+      .copyViaTemp(from, to)
+    }
   }
 
   return(invisible(to))
@@ -437,9 +449,12 @@ nextNumericName <- function(string) {
   saveFilenameSansExt <- filePathSansExt(string)
   finalNumericPattern <- "_[[:digit:]]+$"
 
-  fns <- dir(dirname(saveFilenameSansExt), pattern = basename(saveFilenameSansExt))
-  allSimilarFilesInDir <- fns[grepl(paste0("^", basename(saveFilenameSansExt), "(_[0-9]+)?$"),
-                                    sub("\\..*$", "", fns))]
+  ## Siblings are found by their name without its final extension. Cutting at the first dot, as
+  ## this did, turned "CMD_projected_4.2.2updated_1.tif" into "CMD_projected_4", so a name with a
+  ## dot in it never saw its own numbered copies and every call answered "_1".
+  base <- .regexEscape(basename(saveFilenameSansExt))
+  fns <- dir(dirname(saveFilenameSansExt), pattern = paste0("^", base))
+  allSimilarFilesInDir <- fns[grepl(paste0("^", base, "(_[0-9]+)?$"), filePathSansExt(fns))]
   allSimilarFilesInDirSansExt <- if (length(allSimilarFilesInDir) == 0) {
     unique(saveFilenameSansExt)
   } else {
@@ -460,6 +475,57 @@ nextNumericName <- function(string) {
 
   paste0(out, ".", theExt)
 }
+
+## Copy `from` to `to` through a temporary file in `to`'s folder, renamed into place: a process
+## reading `to` never sees it half-written, and a hard link at `to` is replaced, not written through.
+.copyViaTemp <- function(from, to) {
+  checkPath(dirname(to), create = TRUE)
+  saveViaTemp(from, to, writer = function(x, file) {
+    if (!isTRUE(file.copy(x, file, recursive = FALSE, copy.date = TRUE)))
+      stop("could not copy ", x, " to ", to)
+  })
+  invisible(to)
+}
+
+#' Put the cache's copy of a file at its destination
+#'
+#' Used when a file-backed object is restored from the cache. Two things make this safe for a
+#' destination that other processes read, or restore, at the same time: a file that already holds
+#' this entry is left alone, and a new file is written under a temporary name in the same directory
+#' and renamed into place, so the destination is never seen half-written. The cache's file never
+#' changes, so a destination of the same size and modification time is the same file (copies keep
+#' the date); a copy made by an earlier version, which did not keep the date, is compared by
+#' content once. The destination is a copy, never a hard link: through a link, a module that
+#' overwrites the restored file in place would overwrite the cache's file.
+#'
+#' @param from Character; the cache's files.
+#' @param to Character; where each is wanted. Same length as `from`.
+#' @return `to`, invisibly.
+#' @keywords internal
+publishFile <- function(from, to) {
+  stopifnot(length(from) == length(to))
+  for (i in seq_along(from)) {
+    if (identical(normPath(from[i]), normPath(to[i]))) next
+    if (file.exists(to[i]) && (.sameFileQuick(from[i], to[i]) || .sameFileContent(from[i], to[i]))) next
+    if (!file.exists(from[i])) {
+      stop("the cache has no file ", from[i], " to restore ", to[i], " from")
+    }
+    .copyViaTemp(from[i], to[i])
+  }
+  invisible(to)
+}
+
+## Same size and same modification time (to the millisecond: a copy that kept the date) as a
+## source that never changes. A file system that keeps times to the second could pass
+## an unrelated file of the same size written in the same second as the cache's file.
+.sameFileQuick <- function(from, to) {
+  fi <- file.info(c(from, to), extra_cols = FALSE)
+  isTRUE(fi$size[1] == fi$size[2]) &&
+    isTRUE(abs(as.numeric(fi$mtime[1]) - as.numeric(fi$mtime[2])) < 1e-3)
+}
+
+## Quote a string for use as a literal inside a regular expression
+.regexEscape <- function(x) gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", x)
 
 list2envAttempts <- function(x, envir) {
   attempt <- try(list2env(x, envir), silent = TRUE) # must be try; i.e., must always be `try`
@@ -645,4 +711,58 @@ isUpdated <- function(x) {
   cond2 <- length(attr(x, ".Cache")[["changed"]]) > 0
 
   cond1 || cond2
+}
+
+#' Return a cache hit in the spatial-vector class of the call's input
+#'
+#' `sf` and `SpatVector` objects share a cacheId (see `.robustDigest()`), so a
+#' call first cached with one class can be hit by the other. If the cached
+#' `output` is an `sf` or `SpatVector` of the other class than the first `sf` or
+#' `SpatVector` among the evaluated arguments of `func_call`, convert it -- but
+#' only when the entry's `inputVectorClass` tag (written at save time, see
+#' `.inputVectorClass()`) shows the output had the class of the input it was made
+#' from. A function that returns `sf` whatever it is given keeps returning `sf`.
+#' Entries without the tag are returned unchanged.
+#'
+#' @param output The object loaded from the cache (memoised or on disk).
+#' @param func_call The call with evaluated arguments (`callList$func_call`).
+#' @param cacheId,cachePaths The entry's cacheId and the cache repositories.
+#' @param verbose Passed to `messageCache`.
+#' @return `output`, possibly converted.
+#' @keywords internal
+#' @noRd
+returnInClassOfInput <- function(output, func_call, cacheId, cachePaths,
+                                 verbose = getOption("reproducible.verbose")) {
+  isSf <- function(x) inherits(x, "sf")
+  if (!(isSf(output) || inherits(output, "SpatVector"))) return(output)
+  inpClass <- .inputVectorClass(func_call)
+  if (is.null(inpClass) || identical(inpClass == "sf", isSf(output))) return(output)
+  savedInpClass <- NULL
+  for (cp in cachePaths) {
+    savedInpClass <- extractFromCache(showCacheFast(cacheId, cp), elem = "inputVectorClass")
+    if (length(savedInpClass)) break
+  }
+  outClass <- if (isSf(output)) "sf" else "SpatVector"
+  if (!identical(savedInpClass[1], outClass)) return(output)
+  if (inpClass == "sf") {
+    if (!requireNamespace("sf", quietly = TRUE)) return(output)
+    out <- sf::st_as_sf(output)
+    cls <- c("SpatVector", "sf")
+  } else {
+    if (!requireNamespace("terra", quietly = TRUE)) return(output)
+    out <- terra::vect(output)
+    cls <- c("sf", "SpatVector")
+  }
+  messageCache("Cached result was a ", cls[1], "; returned as ", cls[2], " to match the input",
+               verbose = verbose)
+  out
+}
+
+#' `"sf"` or `"SpatVector"`: the class of the first such argument in `func_call`
+#' @return `NULL` if there is none.
+#' @keywords internal
+#' @noRd
+.inputVectorClass <- function(func_call) {
+  inp <- Find(function(x) inherits(x, c("sf", "SpatVector")), as.list(func_call)[-1])
+  if (is.null(inp)) NULL else if (inherits(inp, "sf")) "sf" else "SpatVector"
 }

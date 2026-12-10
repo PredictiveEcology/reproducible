@@ -7,7 +7,7 @@ check_and_get_cached_copy <- function(detailed_key, cachePaths, cache_file, func
                                       full_call, outputObjects,
                                       cacheSaveFormat = getOption("reproducible.cacheSaveFormat"),
                                       .cacheChaining = getOption("reproducible.cacheChaining", FALSE),
-                                      drv, conn, envir = parent.frame(), verbose) {
+                                      drv, conn, envir = parent.frame(), verbose, readOnly = FALSE) {
   cache_key <- detailed_key$key
   # Check if the result is already cached
   connOrig <- conn
@@ -76,7 +76,7 @@ check_and_get_cached_copy <- function(detailed_key, cachePaths, cache_file, func
                                     outputObjects = outputObjects,
                                     cacheSaveFormat = cacheSaveFormat,
                                     .cacheChaining = .cacheChaining,
-                                    drv = drv, conn = conn, verbose = verbose)
+                                    drv = drv, conn = conn, verbose = verbose, readOnly = readOnly)
     return(output)
 
   }
@@ -128,124 +128,163 @@ check_and_get_memoised_copy <- function(detailed_key, cachePaths, functionName, 
 
 
 releaseLockFile <- function(locked) {
-  filelock::unlock(locked)
-  ## Do NOT delete the lock file: the fcntl lock is what protects the critical
-  ## section, not the file's existence.  Deleting and recreating the file under
-  ## concurrent load creates two bugs:
-  ##   1. Workers that were blocked on fcntl(F_SETLKW) already have the old inode
-  ##      open; a fresh caller that arrives after the delete creates a *new* inode
-  ##      at the same path — both callers hold a "lock" on different inodes and
-  ##      the critical section is no longer protected.
-  ##   2. If a prior run was executed as root (or another user), a stale .lock file
-  ##      with wrong ownership is left behind; the next caller gets EACCES at
-  ##      open(O_RDWR|O_CREAT) — "Permission denied".
-  ## Leaving the (empty) .lock file in place is safe and correct.
+  ## A shared lock is never removed on release: other readers hold the same file, and a newcomer
+  ## making a new file at the path would hold "the" exclusive lock together with them.
+  ## The fcntl lock protects the critical section, not the file's existence. Deleting the file is
+  ## only safe if every waiter notices it is gone: filelock >= 1.0.3.9002 (PredictiveEcology) checks,
+  ## after acquiring, that the file it locked is still the one at the path, and deletes the file
+  ## before releasing with `remove = TRUE`. Without that, a waiter on the deleted file and a newcomer
+  ## on a new file at the same path would both hold "the" lock. So the file is deleted only when
+  ## this filelock supports it, and reproducible.lockFileRemove (default TRUE) is not FALSE; else it
+  ## is kept, as before, and one empty lock file per cache entry accumulates.
+  if (!isTRUE(attr(locked, "shared")) &&
+      isTRUE(getOption("reproducible.lockFileRemove", TRUE)) && .filelockCanRemove())
+    filelock::unlock(locked, remove = TRUE)
+  else
+    filelock::unlock(locked)
+}
+
+.filelockCanRemove <- function() {
+  "remove" %in% names(formals(filelock::unlock))
 }
 
 
 #' @importFrom stats runif
+## Taken for BOTH backends. The lock serializes *callers* around
+## "is it cached? -> compute -> store"; SQLite's own locking (WAL plus
+## busy_timeout, set in createConns()) keeps the *database* consistent. Those are
+## different jobs: the function call happens between two independent database
+## operations, and no transaction spans them, so SQLite cannot deduplicate a
+## computation no matter how it is configured. While this was inside
+## `if (!useDBI())`, the DBI backend had no protection at all and two workers
+## reaching the same cold key both computed it.
+##
+## No deadlock is possible: there are no transactions in this package, so a
+## database lock is only ever held for the duration of one statement and never
+## across an acquisition of this lock. Every caller therefore takes this lock
+## first and any database lock second, which is a single consistent ordering.
 lockFile <- function(cachePath, cache_key,
                      envir   = parent.frame(),
-                     verbose = getOption("reproducible.verbose")) {
-  if (!useDBI()) {
-    csd <- CacheStorageDir(cachePath)
-    checkPath(csd, create = TRUE)
+                     verbose = getOption("reproducible.verbose"),
+                     exclusive = TRUE) {
+  locked <- acquireLockFile(file.path(CacheStorageDir(cachePath), paste0(cache_key, suffixLockFile())),
+                            verbose = verbose, exclusive = exclusive)
+  # Ensure release when the *outer* scope exits
+  on.exit2(releaseLockFile(locked), envir = envir)
+  locked
+}
 
-    lock_path <- file.path(csd, paste0(cache_key, suffixLockFile()))
+## The one lock primitive: lockFile(), withLockFile() and .withStashLock() all lock through it.
+## Waits for any other process holding `lock_path`; returns NULL only if `timeout` (ms) passes first.
+## A lock this process already holds is not waited on: filelock counts it, and the inner release
+## does not free the outer lock. `exclusive = FALSE` takes a shared lock: any number of processes
+## hold one together, and an exclusive lock waits for all of them (and they for it).
+acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("reproducible.verbose"),
+                            exclusive = TRUE) {
+  dir.create(dirname(lock_path), showWarnings = FALSE, recursive = TRUE)
 
-    ## Three outcomes from filelock::lock:
-    ##   NULL   — contention; sleep 2.5 s and retry
-    ##   EMFILE — process near fd limit from other sources; gc + small sleep
-    ##   EACCES — stale file owned by another user; remove and retry
-    ##   other  — unexpected; re-throw immediately
-    ##
-    ## Note: PredictiveEcology/filelock >= 1.0.3.9001 fixes a bug in the
-    ## upstream package where every failed non-blocking attempt leaked one fd
-    ## (close()/CloseHandle() missing on the NULL return path in C).
+  ## Three outcomes from filelock::lock:
+  ##   NULL   — contention; wait on the lock and retry
+  ##   EMFILE — process near fd limit from other sources; gc + small sleep
+  ##   EACCES — stale file owned by another user; remove and retry
+  ##   EDEADLK — "Resource deadlock avoided": GPFS sometimes reports it to a waiter in no
+  ##            cycle (the holder was waiting on another lock, no lock-order inversion);
+  ##            treated as contention
+  ##   other  — unexpected; re-throw immediately
+  ##
+  ## Note: PredictiveEcology/filelock >= 1.0.3.9001 fixes a bug in the
+  ## upstream package where every failed non-blocking attempt leaked one fd
+  ## (close()/CloseHandle() missing on the NULL return path in C).
 
-    locked          <- NULL
-    waiting         <- FALSE
-    emfile_attempts <- 0L
+  locked          <- NULL
+  waiting         <- FALSE
+  emfile_attempts <- 0L
+  deadlockSeen    <- FALSE
+  started         <- Sys.time()
 
-    repeat {
-      locked <- tryCatch(
-        filelock::lock(lock_path, timeout = 0L),
-        error = function(e) {
-          msg <- conditionMessage(e)
-          if (!grepl("Cannot open lock file", msg, fixed = TRUE)) stop(e)
-
-          if (grepl("Too many open files", msg, fixed = TRUE)) {
-            emfile_attempts <<- emfile_attempts + 1L
-            if (emfile_attempts > 10L)
-              stop("Persistent 'Too many open files' acquiring lock: ", lock_path,
-                   "\nRaise ulimit -n or report a filelock fd-leak bug",
-                   call. = FALSE)
-            gc(FALSE)
-            Sys.sleep(runif(1L, 0.1, 0.3) * emfile_attempts)
-            return(NULL)
+  repeat {
+    ## The first attempt does not wait, so the message below is given before any wait. Later attempts
+    ## wait on the lock itself rather than sleeping, so it is taken as soon as it is released.
+    locked <- tryCatch(
+      filelock::lock(lock_path, exclusive = exclusive, timeout = if (waiting) 2500L else 0L),
+      error = function(e) {
+        msg <- conditionMessage(e)
+        if (grepl("Resource deadlock avoided", msg, fixed = TRUE)) {
+          if (!deadlockSeen) {
+            deadlockSeen <<- TRUE
+            messageCache("The file system reported a deadlock on ", lock_path,
+                         " (spurious on some network file systems); waiting...",
+                         verbose = verbose + 1)
           }
-
-          ## EACCES or similar — remove stale file and retry
-          removed <- suppressWarnings(file.remove(lock_path))
-          if (!isTRUE(removed))
-            stop("Cannot open lock file and cannot remove it.\n",
-                 "Manually delete (may need sudo): ", lock_path, "\n",
-                 "Original error: ", msg, call. = FALSE)
-          messageCache("Lock file not accessible; removed and retrying",
-                       verbose = verbose + 1)
-          dir.create(csd, showWarnings = FALSE, recursive = TRUE)
+          Sys.sleep(runif(1L, 0.05, 0.2)) # the error returns at once; do not spin
           return(NULL)
         }
-      )
+        if (!grepl("(Cannot|Can.t) open lock file", msg)) stop(e) # filelock 1.0.3 says "Cannot"; its main branch "Can't"
 
-      if (!is.null(locked)) break
+        if (grepl("Too many open files", msg, fixed = TRUE)) {
+          emfile_attempts <<- emfile_attempts + 1L
+          if (emfile_attempts > 10L)
+            stop("Persistent 'Too many open files' acquiring lock: ", lock_path,
+                 "\nRaise ulimit -n or report a filelock fd-leak bug",
+                 call. = FALSE)
+          gc(FALSE)
+          Sys.sleep(runif(1L, 0.1, 0.3) * emfile_attempts)
+          return(NULL)
+        }
 
-      if (!waiting) {
-        waiting <- TRUE
-        messageCache(
-          "The cache file (", lock_path, ") is locked due to a concurrent process; waiting...",
-          "\nTo diagnose the holding process (works on Linux/macOS):",
-          "\n  system(\"fuser '", lock_path, "'\")",
-          "\n  system(\"lsof '", lock_path, "'\")",
-          "\nOn a network filesystem (NFS/CIFS), unlink() will NOT remove the file while",
-          "\na process holds it open -- kill the holding process first, then the lock releases.",
-          "\nIf no process is found (stale lock on a local filesystem), then delete the lockfile:",
-          "\n  unlink('", lock_path, "', force = TRUE)",
-          verbose = verbose + 2
-        )
+        ## EACCES or similar — remove stale file and retry
+        removed <- suppressWarnings(file.remove(lock_path))
+        if (!isTRUE(removed))
+          stop("Cannot open lock file and cannot remove it.\n",
+               "Manually delete (may need sudo): ", lock_path, "\n",
+               "Original error: ", msg, call. = FALSE)
+        messageCache("Lock file not accessible; removed and retrying",
+                     verbose = verbose + 1)
+        dir.create(dirname(lock_path), showWarnings = FALSE, recursive = TRUE)
+        return(NULL)
       }
+    )
 
-      Sys.sleep(2.5)
+    if (!is.null(locked)) break
+    if (as.numeric(difftime(Sys.time(), started, units = "secs")) * 1000 >= timeout) return(NULL)
+
+    if (!waiting) {
+      waiting <- TRUE
+      messageCache(
+        "The file (", lock_path, ") is locked due to a concurrent process; waiting...",
+        "\nTo diagnose the holding process (works on Linux/macOS):",
+        "\n  system(\"fuser '", lock_path, "'\")",
+        "\n  system(\"lsof '", lock_path, "'\")",
+        "\nOn a network filesystem (NFS/CIFS), unlink() will NOT remove the file while",
+        "\na process holds it open -- kill the holding process first, then the lock releases.",
+        "\nIf no process is found (stale lock on a local filesystem), then delete the lockfile:",
+        "\n  unlink('", lock_path, "', force = TRUE)",
+        verbose = verbose + 2
+      )
     }
-
-    if (waiting)
-      messageCache("  ... ", lock_path, " released, continuing ... ", verbose = verbose + 2)
-
-    # on.exit(filelock::unlock(locked), add = TRUE)
-    #
-    # # Try repeatedly, but with bounded waits and backoff
-    # repeat {
-    #   ## If you still want a time cap on the *attempt*, make it transient and reset:
-    #   setTimeLimit(elapsed = 3, transient = TRUE)
-    #   locked <- filelock::lock(lock_path, timeout = 250000)   # ~2.5 s wait, returns NULL on timeout
-    #   setTimeLimit(elapsed = Inf, transient = TRUE)
-    #
-    #   if (!is.null(locked)) break  # acquired
-    #
-    #   if (isTRUE(first)) {
-    #     first <- FALSE
-    #     messageCache(
-    #       "The cache file (", lock_path, ") is locked due to a concurrent process; waiting... ",
-    #       "\nIf there is no concurrent process (i.e., no parallelism), delete that lockfile",
-    #       verbose = verbose + 2
-    #     )
-    #   }
-    #   Sys.sleep(0.25)  # backoff
-    # }
-    # Ensure release when the *outer* scope exits
-    on.exit2(releaseLockFile(locked), envir = envir)
-    locked
   }
+
+  if (waiting)
+    messageCache("  ... ", lock_path, " released, continuing ... ", verbose = verbose + 2)
+  if (!exclusive) attr(locked, "shared") <- TRUE
+  locked
+}
+
+## Evaluate `expr` holding the lock on `lock_path`; it is released when this returns.
+withLockFile <- function(lock_path, expr, verbose = getOption("reproducible.verbose")) {
+  locked <- acquireLockFile(lock_path, verbose = verbose)
+  on.exit(releaseLockFile(locked), add = TRUE)
+  force(expr)
+}
+
+## A cache entry's tag file (file backend) is rewritten whole by every tag change -- read, modify,
+## save -- so every rewrite holds this lock, or two processes changing one entry's tags could lose a
+## change. It is not the entry's own lock (`<cacheId>.lock`), which Cache() holds for its whole call,
+## computation included: a process computing entry X that writes a tag on entry Y, while another
+## computing Y writes a tag on X, would each wait on the other. This one is held only for the rewrite,
+## and no other lock is taken inside it.
+CacheTagLockFile <- function(cachePath, cacheId) {
+  file.path(CacheStorageDir(cachePath), paste0(cacheId, ".tags", suffixLockFile()))
 }
 
 
@@ -293,10 +332,11 @@ CacheDBFileCheckAndCreate <- function(cachePath, drv = NULL, conn = NULL, verbos
 wrapSaveToCache <- function(outputFromEvaluate, metadata, cache_key, cachePath, # userTags,
                             preDigest, .functionName, outputObjects,
                             cacheSaveFormat = getOption("reproducible.cacheSaveFormat"),
-                            drv, conn, verbose) {
+                            drv, conn, verbose,
+                            useMemoise = getOption("reproducible.useMemoise", FALSE)) {
   cacheIdIdentical <- cache_Id_Identical(metadata, cachePath, cache_key, cacheSaveFormat = cacheSaveFormat)
   linkToCacheId <- if (!is.null(cacheIdIdentical)) filePathSansExt(basename(cacheIdIdentical))  else NULL
-  outputToSave <- .wrap(outputFromEvaluate, cachePath = cachePath, preDigest = preDigest,
+  outputToSave <- .wrap(outputFromEvaluate, filebackedPath = cachePath, preDigest = preDigest,
                         outputObjects = outputObjects,
                         cacheId = cache_key, verbose = verbose)
   metadata <- metadata_update(outputToSave, metadata, cache_key) # .wrap may have added tags
@@ -307,8 +347,17 @@ wrapSaveToCache <- function(outputFromEvaluate, metadata, cache_key, cachePath, 
                     cacheSaveFormat = cacheSaveFormat,
                     drv = drv, conn = conn,
                     cacheId = cache_key)
+  .resultHashIndexSet(cachePath, metadata, cache_key)
   .message$Saved(cachePath, cache_key, functionName = .functionName,
                  cacheSaveFormat = cacheSaveFormat, verbose = verbose)
+  ## The memoised entry is the wrapped object, as saved: its file-backed parts point at the cache's
+  ## own files, which never change, so memoising writes nothing and a memoise hit restores files the
+  ## way a disk hit does (memoiseGet() unwraps). Memoising the unwrapped result copied every
+  ## file-backed raster beside its original (Copy()), which two processes sharing a folder then
+  ## overwrote in each other.
+  if (isTRUE(useMemoise)) {
+    memoiseAssign(cache_key, outputToSave, cachePath)
+  }
   return(metadata)
 }
 
@@ -337,12 +386,8 @@ doSaveToCache <- function(outputFromEvaluate, metadata, cachePaths, callList, # 
                               # userTags = paste0(metadata$tagKey, ":", metadata$tagValue),
                               outputObjects = outputObjects,
                               preDigest = detailed_key$preDigest, callList$.functionName,
-                              cacheSaveFormat = cacheSaveFormat, drv, conn, verbose)
-
-  # Memoize the outputFromEvaluate by saving it in RAM
-  if (isTRUE(useMemoise)) {
-    assign(detailed_key$key, outputFromEvaluate, envir = memoiseEnv(cachePaths[[1]]))
-  }
+                              cacheSaveFormat = cacheSaveFormat, drv, conn, verbose,
+                              useMemoise = useMemoise) # memoises the wrapped object it saved
 
 
   if (identical(outputFromEvaluate, "NULL")) outputFromEvaluate <- NULL
@@ -368,10 +413,15 @@ loadFromDiskOrMemoise <- function(fromMemoise = FALSE, useCache,
                                   full_call, outputObjects,
                                   cacheSaveFormat = getOption("reproducible.cacheSaveFormat"),
                                   .cacheChaining = getOption("reproducible.cacheChaining", FALSE),
-                                  drv, conn, verbose) {
+                                  drv, conn, verbose, readOnly = FALSE) {
 
+  ## `readOnly = TRUE`: the caller holds only a shared lock, so nothing may be written to the entry.
+  ## Where a hit would write (overwrite, a format change, restoring file-backed parts, deleting a
+  ## corrupt entry), this returns `.needsExclusive` instead, and the caller calls again holding the
+  ## exclusive lock.
   cache_key <- detailed_key$key
   if (identical(useCache, "overwrite")) {
+    if (readOnly) return(.needsExclusive)
     clearCacheOverwrite(cachePath, cache_key, functionName, drv, conn, verbose)
     return(invisible(.returnNothing))
   } else {
@@ -425,15 +475,14 @@ loadFromDiskOrMemoise <- function(fromMemoise = FALSE, useCache,
     memoiseFail <- FALSE
     if (fromMemoise && !rerun) {
       # output <- get(cache_key, envir = memoiseEnv(cachePath))
-      output <- .unwrap(get(cache_key, envir = memoiseEnv(cachePath)), cacheId = cache_key, cachePath = cachePath,
-                        drv = drv, conn = conn)
+      output <- memoiseGet(cache_key, cachePath, drv = drv, conn = conn)
       # need to update the individual files in file-backed objects from the cache; can't use memoise
 
       # Some objects, especially Rcpp objects can get stale; rerun if this is the case; the test with subsetting 1st element
       #   is not great, but I could not find a better one that will fail on those Rcpp fails. The problem
       #   is that the object exists, but it's inner structure is wrong
       outputTestIntegrity <- try(output[1], silent = TRUE) # This needs to be `try`, not `try2`
-      fns <- try2(Filenames(output), silent = TRUE) # previous will only get some of the failures
+      fns <- Filenames(output) # previous will only get some of the failures
       memoiseFail <- dealWithCacheRecoveryErrors(memoiseFail, outputTestIntegrity, fns, cache_key, cachePath, outputObjects)
       # if (isTRUE(is(outputTestIntegrity, "try-error")) || isTRUE(is(fns, "try-error"))) {
       #   failMsgs <- "external pointer.+not valid|NULL value passed as symbol address"
@@ -471,6 +520,9 @@ loadFromDiskOrMemoise <- function(fromMemoise = FALSE, useCache,
         rerun <- TRUE
       }
 
+      if (readOnly && (isTRUE(changedSaveFormat) || rerun || is(obj, "try-error") ||
+                       !isTRUE(try(length(Filenames(obj)) == 0L, silent = TRUE))))
+        return(.needsExclusive)
       if (isTRUE(changedSaveFormat)) {
         swapTry <- try(swapCacheFileFormat(
           wrappedObj = obj, cachePath = cachePath, drv = drv, conn = conn,
@@ -480,10 +532,22 @@ loadFromDiskOrMemoise <- function(fromMemoise = FALSE, useCache,
         cacheSaveFormat <- fileExt(cache_file_orig) # setdiff(.cacheSaveFormats, cacheSaveFormat)
         # rerun <- TRUE
       }
-      output <- try(.unwrap(obj, cachePath = cachePath, cacheId = cache_key))
+      ## Memoise the wrapped object, and before .unwrap(): a simList is unwrapped in place, so
+      ## afterwards `obj` is no longer wrapped (which put unwrapped rasters in the memoise and made
+      ## Copy() write "<name>_1" files beside the originals, 2026-09-28)
+      if (getOption("reproducible.useMemoise", FALSE) && !is(obj, "try-error") && !rerun) {
+        if (!exists(cache_key, envir = memoiseEnv(cachePath), inherits = FALSE)) {
+          memoiseAssign(cache_key, obj, cachePath)
+        }
+      }
+      output <- try(.unwrap(obj, filebackedPath = cachePath, cacheId = cache_key))
       if (is(obj, "try-error") || rerun || is(output, "try-error")) {
+        if (exists(cache_key, envir = memoiseEnv(cachePath), inherits = FALSE))
+          rm(list = cache_key, envir = memoiseEnv(cachePath))
         messageCache("It looks like the cache file is corrupt or was interrupted during write; deleting and recalculating")
         otherFiles2 <- dir(CacheStorageDir(cachePath), pattern = cache_key, full.names = TRUE)
+        ## the lock files are the entry's lock, which this call holds, not part of the entry
+        otherFiles2 <- grep(paste0(suffixLockFile(), "$"), otherFiles2, value = TRUE, invert = TRUE)
         if (!is(shownCache, "try-error")) {
           if (!is.null(shownCache)) {
             otherFiles <- normPath(file.path(CacheStorageDir(cachePath),
@@ -505,14 +569,6 @@ loadFromDiskOrMemoise <- function(fromMemoise = FALSE, useCache,
 
     .cacheMessage(object = output, functionName = functionName, fromMemoise = fromMemoise, verbose = verbose)
 
-    if (getOption("reproducible.useMemoise", FALSE)) {
-      cache_key_in_memoiseEnv <- exists(cache_key, envir = memoiseEnv(cachePath), inherits = FALSE)
-      if (cache_key_in_memoiseEnv %in% FALSE) {
-        # assign(cache_key, .unwrap(obj, cachePath = cachePath, cacheId = cache_key),
-        #        envir = memoiseEnv(cachePath))
-        assign(cache_key, obj, envir = memoiseEnv(cachePath)) # try without .unwrap in memoiseEnv
-      }
-    }
 
     if (!is.null(output))
       output <- addCacheAttr(output, .CacheIsNew = FALSE, outputHash = cache_key, func)
@@ -748,14 +804,6 @@ createConns <- function(cachePath, conns, drv,
     drv <- getDrv(drv)
     if (is.null(conns[[cachePath]])) {
       conns[[cachePath]] <- dbConnectAll(drv, cachePath = cachePath)
-      # PRAGMA is SQLite-specific syntax. `reproducible.drv`/`reproducible.conn`
-      # accept any DBI backend (RPostgres is the documented other one), and those
-      # error on PRAGMA, so gate on the connection actually being SQLite. Also
-      # skips safely when dbConnectAll() failed and returned NULL.
-      if (is(conns[[cachePath]], "SQLiteConnection")) {
-        RSQLite::dbClearResult(RSQLite::dbSendQuery(conns[[cachePath]], "PRAGMA busy_timeout=5000;"))
-        RSQLite::dbClearResult(RSQLite::dbSendQuery(conns[[cachePath]], "PRAGMA journal_mode=WAL;"))
-      }
     }
   }
 
@@ -778,11 +826,9 @@ getHashFromDB <- function(tries, conn, drv, repo, dbTabNam, outputHash) {
     DBI::dbDisconnect(conn)
     conn <- dbConnectAll(drv, cachePath = repo)
   }
-  qry <- glue::glue_sql("SELECT * FROM {DBI::SQL(glue::double_quote(dbTabName))} where \"cacheId\" = ({outputHash})",
-                        dbTabName = dbTabNam,
-                        outputHash = outputHash,
-                        .con = conn
-  )
+  .ensureCacheIdIndex(conn, dbTabNam, repo)
+  qry <- paste0("SELECT * FROM ", DBI::dbQuoteIdentifier(conn, dbTabNam),
+                " where \"cacheId\" = (", .sqlValues(conn, outputHash), ")")
   res <- retry(
     retries = 15, exponentialDecayBase = 1.01,
     quote(DBI::dbSendQuery(conn, qry))

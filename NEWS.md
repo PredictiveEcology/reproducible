@@ -1,3 +1,649 @@
+# reproducible 3.3.0
+
+## New features
+
+* `CacheGeoLs()` lists the files of a Google Drive folder (`name`, `modifiedTime`) with the same Google login handling as `CacheGeoRead()`: a folder shared "Anyone with the link" is listed with no login. It is a thin wrapper of the existing folder listing that keeps its answer, so with no internet it returns the listing last seen online (kept in the cache of `destinationPath`, if given). Folders are now listed in one place, `.gdriveLsFolder()`, which `listGoogleDriveFolder()` and the saved Drive metadata also use; a folder on a shared drive that the account is not a member of is therefore found by those too. `test-gdriveOfflineMetadata.R`.
+
+* Each new `Cache()` entry records the reproducible version that wrote it, as the tag `reproducibleVersion` (see `showCache()`), to help spot entries made by older versions (#390). The version is read once when the package loads, so saving costs nothing extra.
+
+* `postProcessTo()` has a `rasterize` argument. With `TRUE`, or a list of arguments for `terra::rasterize()` (e.g. `list(field = "value", fun = "max")`), a Vector `from` is cropped and projected as usual, then rasterized onto `projectTo` (or `to`), which must be Gridded; masking and writing are done on the raster, and a `SpatRaster` is returned.
+
+* A `type = "dir"` row in the `reproducible.urlRemap` manifest is now answered from the manifest's own file rows under that folder's prefix, so `listGoogleDriveFolder()` and Drive-folder downloads work with buckets that deny anonymous ListBucket. The bucket listing is used only when no file row matches.
+
+* `Cache(useCache = "always")` caches a call even when `options(reproducible.useCache = FALSE)` --
+  which is what `SpaDES.core`'s `spades.useCache = "eventsOnly"` sets for a run -- and even when it
+  is nested inside a `Cache()` call whose `useCache` is `FALSE`. Otherwise it is `TRUE`: the same
+  key, hit or miss as usual. It is for a package's own calls whose repetition is known to be
+  expensive, such as `LandR`'s forest-land inputs, which `fireSense` prepared once per dataYear.
+  There is no off switch; delete the entry to recompute. It does not transfer: a `Cache()` nested
+  inside an `"always"` call keeps its own `useCache`, and an inner `TRUE` inherits `TRUE`. Before,
+  `"always"` (like any unrecognised string) happened to behave much the same, by falling through
+  to `TRUE`, but nested calls inherited the string.
+
+* `whyNoCacheHit()` answers, after the fact, the question a cache miss always
+  raises: which input changed. Every cache entry already records the hash of
+  each element it digested, addressed by its path into the call's arguments, so
+  the answer is a comparison rather than an investigation. Give it the entry the
+  surprising run wrote -- or nothing, for the most recent one -- and it names the
+  differing elements against the closest previous call for the same function:
+
+  ```
+  Cache entry 7100d202c2d3ad3c (.inputObjects_canClimateData)
+  Closest previous call: 034ea09a1fbd24bc (2026-09-06 22:17:33)
+  1 of 44 digested elements differ:
+    sim.params.canClimateData..studyAreaName  [differs]
+  ```
+
+  It reads the repository only, so it needs neither the objects nor a re-run and
+  works on entries written before anything looked wrong. It complements
+  `options(reproducible.showSimilar = TRUE)`, which reports at call time and
+  stops descending at `reproducible.showSimilarDepth`: this descends as far as
+  the recorded paths go, so a difference nested inside a parameter list is named
+  in full instead of appearing as "possible, unknown, differences in a nested
+  list".
+
+* `Cache(dryRun = TRUE)` now returns, invisibly, the element-by-element digest of
+  the call that would have run, instead of `NULL`. Passed to `whyNoCacheHit()`,
+  it answers "why will this miss?" *before* the expensive call runs:
+
+  ```r
+  dr <- Cache(myFun, args, dryRun = TRUE)   # digests only; runs and saves nothing
+  whyNoCacheHit(dr)
+  ```
+
+* `showSimilar`'s "differences in a nested list deeper than N" message now names
+  `whyNoCacheHit()`, which has no depth limit, so the approximate answer points
+  at the exact one.
+
+* `whyNoCacheHit(since = )` explains a whole run rather than one call, which is
+  the form a pipeline needs: in `SpaDES` the `Cache()` calls belong to modules,
+  so there is no call of yours to put `dryRun` on and no `cacheId` to hand over.
+  Every entry written after `since` (optionally up to `before`) is compared with
+  the closest earlier call of the same function, and the summary groups the
+  differences by element, so "13 entries differ on `.studyAreaName`" is one line
+  rather than thirteen.
+
+* `whyNoCacheHitOnce()` is the cache equivalent of `debugonce()`, and the
+  easiest way to use any of this in a pipeline. Arm it, run the thing that
+  recomputed when you expected it not to, and the first call that fails to reuse
+  the cache -- *and* has an earlier call of the same function to compare against
+  -- prints which elements differ and stops. The arming is then spent, so the
+  next run is unaffected and there is nothing to remember to switch off. A miss
+  with nothing to compare against is new work, not a slip, and does not spend the
+  arming. `whyNoCacheHitOnce(k)` fires only when the closest earlier call differs
+  in at most `k` elements; `whyNoCacheHitOnce(cachePath = )` confines it to one
+  repository, so a miss in an unrelated cache does not spend it; and
+  `whyNoCacheHitOnce(FALSE)` cancels.
+
+  It costs nothing while a run is reusing the cache: the check sits after both
+  hit paths, so a call that finds its result never reaches it and no repository
+  read happens on its behalf.
+
+* New option `reproducible.stopOnCacheMiss` is the sticky form of the same
+  check, for keeping it on across a whole session.
+
+  Cost, measured on a 37,000-entry repository with
+  `reproducible.useMemoise = TRUE`: 64 s for the first check in a session (the
+  cold repository read), then 0.3-0.6 s per later check of the same function and
+  ~2 s the first time each other function is seen. The per-function reads are
+  held for the session and dropped whenever anything is written, so they cannot
+  answer with a stale view; `forgetCacheLookups()` drops them by hand.
+
+* `padYears()` pads a `c(start, end)` pair of years to a common width, taken from
+  the end year, so the two sort together. Wraps `paddedFloatToChar()`, whose
+  `padL` default is the same formula.
+
+## Enhancements
+
+* Several processes loading the same cached entry no longer wait for each other. `Cache()` held an exclusive lock on the entry for its whole call, so on a shared file system dozens of jobs loading one large entry loaded it one at a time (jobs waited hours). A call now takes a shared lock, which any number of readers hold together, and loads a hit under it. A miss releases it, takes the exclusive lock, looks again (another process may have written the entry meanwhile), then computes and saves as before. `acquireLockFile()` and `lockFile()` gain `exclusive` (default `TRUE`, so the tag, checksums and other locks are unchanged). A shared lock's file is not deleted on release, as other readers hold it. Only a plain hit is loaded under the shared lock; a hit that would write (overwrite, a format change, file-backed parts to restore, a corrupt entry) is redone under the exclusive lock, and the clean-up of a corrupt entry no longer deletes the entry's lock files. Every SQLite connection now waits up to 5 s for a busy database, and the switch to WAL mode is made only when the database is not in it already: two processes opening the cache's database at once under the shared lock made one fail with "database is locked". `test-lockShared.R`.
+
+* `CacheGeoWrite()` (and so `CacheGeo()`) stamps each row it writes with `writtenAt`, the time it was written (`POSIXct`, UTC); rows written before have `NA`. A reader looking for the newest row of an entry across several ledger files can read them newest-modified first and stop once its rows are newer than the next file, since no row is newer than its file. Rewriting rows unchanged keeps their old stamp, so the file is still left as it was. `test-cacheGeoFamily.R`.
+
+* `CacheGeoRead()` on a Google Drive remote asks Drive only for the ledger's file name, not for the whole folder, so reading many ledgers from a large folder no longer lists every file each time.
+
+* New `filesUsedTrace(script, args, folders, traceFile)`: runs an R script under `strace` (Linux; `strace` optional, see SystemRequirements) and returns a `data.frame` (`path`, `folder`, `size`) of the existing files under `folders` that the run opened, so a run can be staged on a machine without internet by copying only those inputs and cache files. An existing trace file can be given instead of running the script.
+
+* Calls to Google Drive (`drive_get`, `drive_ls`, `drive_download`, `drive_upload` and the others, in the cloud cache, `CacheGeo()`, `prepInputs()` and the tile download) are run again after a brief failure: a timeout, DNS or connection error, HTTP 5xx, a 403 rate limit, or failed token refresh, with a wait that doubles from 2 s and is capped at 32 s (94 s in all with the default retries). Any other 403, a 404 and any other error are raised at once. The default of `reproducible.gdriveAuthRetries` is now 6 (was 2) and it sets the number of retries of every Drive call, so a project no longer needs to set it; `0` turns retrying off. The cloud cache no longer calls `retry()`: one mechanism, so a non-transient failure now raises its own error at once, not after five attempts.
+
+* `Cache(useCloud = TRUE)` reads an entry from a Google Drive folder shared "Anyone with the link" without a Google sign-in, which a batch run could not do: the cloud path called googledrive directly, which tried to authenticate. It now reaches Drive as `prepInputs()` does (a loaded token, then a configured identity, then anonymously). With no identity a miss is computed and saved locally, and the upload and folder creation are skipped with one message. Interactive sessions and folders given by name keep googledrive's own sign-in.
+
+* New `logUrlAccess()` records a download made without `prepInputs()`/`preProcess()` in the download ledger (`prepInputsLog()`; inside `Cache()` also as tags on the entry, replayed on a hit). `CacheGeo()`/`CacheGeoWrite()` now record the Google Drive ledger file they read or write with it. `?prepInputsLog` now describes the whole ledger: what is recorded, the cache tags and replay, the `reproducible.urlLog` modes, and why a ledger can miss an access.
+
+* A quoted-call `dlFun` is first evaluated once in an environment with `targetFile` and `destinationPath` as `prepInputs()` uses them (the shared folder when `reproducible.destinationPathShared` is set), the `...` values, and `.callingEnv` as parent. It used to be re-run over the calling frames until its names resolved; that search remains as the fallback if the first evaluation fails.
+
+* `studyAreaName()` has a new argument `notSupplied`. A module that falls back to a hash of its study area when the user did not set `.studyAreaName` can write `P(sim)$.studyAreaName <- studyAreaName(sim$studyArea, notSupplied = ".studyAreaName")` and get one message naming the setting, the object hashed (`sim$studyArea`) and the hash, instead of writing that message itself. The default (`NULL`) is silent, as before.
+
+* New `CacheGeoLedger()`, `CacheGeoRead()` and `CacheGeoWrite()`, and `CacheGeo()` rebuilt on them (one help page, `?CacheGeoLedger`). A ledger is one `.rds` file of spatial rows, local or shared through a Google Drive folder, a shared-disk folder or (read-only) a URL. `CacheGeoRead()` always returns an `sf` object (0 rows if nothing matches; list-columns kept) for `match = "intersects"`, `"covers"` or `"within"`, with a `tolerance` that drops slivers; it never writes, creates a folder or uploads, and needs no Google login for a file shared "Anyone with the link". `CacheGeoWrite()` replaces the rows with the same key (or geometry) or appends, re-reads the remote just before writing, pushes only if the content changed, and merges again if another writer got in between; writers to a shared-disk folder also hold a file lock. `CacheGeo(ledger, area, compute)` runs `compute(area)` only for an area the ledger does not cover, and its errors are no longer swallowed. The old arguments (`targetFile`, `domain`, `FUN`, `action`, ...) are still accepted, with one message per session. A ledger is no longer sorted by `polygonID` version; rows stay in key order. A list-column that holds an xgboost model is kept through write, read and upsert (the rows are never passed through `as.data.table()` or `copy()`).
+
+* `CacheGeo()`, `CacheGeoRead()` and `CacheGeoWrite()` work when the remote (Google Drive or a URL) cannot be reached, e.g. on a compute node with no internet. Only a connection failure counts (host name not resolved, connection failed, timeout); any other error is raised as before. A read uses the local copy (0 rows if there is none). A write merges into and saves the local file and records the rows in a hidden `.<file>.unpushed.rds`; the Google login is not asked for. While that file exists the local file is not replaced by the remote copy. The next write that reaches the remote merges the remote, the pending and the new rows, pushes and deletes it; a read returns the remote merged with the pending rows and pushes them if a login is available. New `CacheGeoPush()` pushes the pending rows at once. See the "Offline" section of `?CacheGeoLedger`.
+
+* New `isConnectionError()`: `TRUE` when an error is a failure to reach the server (host not resolved, connection failed, timeout), the test the `CacheGeoLedger()` functions use to fall back to the local copy. Packages can use it around their own remote calls.
+
+* `postProcessTo(writeTo = , gdal = )` (and `writeTo()`) now honour a `gdal` argument of GDAL creation options (e.g. `c("INTERLEAVE=BAND", "TILED=YES")`) for the written file; it was ignored and `NUM_THREADS=1` hardcoded. `NUM_THREADS=1` is still added unless the caller sets `NUM_THREADS`.
+
+* New exported S3 generic `urlLog()` with a default method that returns the URL ledger kept as
+  `reproducible.url*` Cache tags as a table (one row per cache entry and url; columns chosen with
+  `which`, sorted by last use). It replaces `showCache(userTags = "reproducible.url")`, which also
+  matched argument digests containing "url". Other packages, such as SpaDES.core, add methods.
+
+* `Cache(cacheId = )` skips its "cacheId passed to override automatic digesting" message when the
+  `cacheId` carries the attribute `cacheIdAnnounced = TRUE`, for callers that have already said which
+  entry they are using (SpaDES.core's cacheChaining). A plain `cacheId` still prints it.
+
+* The message "useCache is FALSE; skipping Cache on function ..." is now shown on the first skipped
+  `Cache()` call in a session and then once per 50 skipped calls, and says so. With e.g. SpaDES.core's
+  `options(spades.useCache = "eventsOnly")` every module-internal `Cache()` call is skipped, and the
+  message printed hundreds of times per run, burying other output. `verbose >= 2` still shows every one.
+
+* `attributesReassign()` no longer uses `setdiff()`, which was ~44% of
+  `SpaDES.core::loadSimList(parse = FALSE)` on a large `simList`. Same result,
+  ~21% faster load.
+
+* `preProcess()` writes the `.hash` sidecar on the first download, rather than
+  only on a later call that could re-verify the file locally. It records the
+  host's content hash (md5/sha1/sha256) *and* the ETag when both are offered:
+  the hash pins the bytes, the ETag is what the server can answer
+  `If-None-Match` against. Hosts whose ETag is not a content hash — including
+  `raw.githubusercontent.com` — previously got no sidecar at all, so every call
+  re-downloaded.
+
+* `getRemoteMetadata()` asks the remote even when `targetFile` is supplied, so
+  the ETag and size are available in that case too. Previously that argument
+  skipped the request entirely, leaving `remoteHash` undefined and erroring.
+
+* The sidecar records the URL it came from, and its filename now ends in a
+  digest of that URL. The previous name dropped the scheme and flattened every
+  `/` to `_`, so `example.com/my_data/sub_dir` and `example.com/my/data/sub/dir`
+  shared one file. Names stay human-readable; sidecars written by earlier
+  versions are still found.
+
+* New `preProcessCheckURLs()`: walk a directory, ask each recorded URL whether
+  it has changed, and report. `redownload` decides what happens to anything
+  that has: report only (`"no"`, the default), fetch it now (`"immediate"`), or
+  remove its sidecar so the next `preProcess()` fetches it
+  (`"nextPreProcess"`). Partial matches work, e.g. `"imm"`, `"next"`.
+  This is the intended way to re-check — a deliberate action rather than
+  `options(reproducible.checkRemoteHash = TRUE)`, which is easy to set once and
+  forget. See `?preProcessCheckURLs`.
+
+* `options(reproducible.checkRemoteHash = TRUE)` revalidates such files with a
+  conditional `If-None-Match` request: one round-trip, no download. If the
+  remote is unreachable the local file is used. The default is still to trust
+  the sidecar. See `?reproducibleOptions`.
+
+## Bug fixes
+
+* A download sends a user agent the user set (`options(reproducible.useragent = )`) on every try, and through the
+  `download.file()` fallback. Before, only the first try sent it, so a site that needs it (NRCan's download host
+  answers 403 to a `.tif` without a browser user agent) refused every retry. The package default is still sent on
+  the first try only.
+
+* `postProcessTo()` and the other `*To()` functions rejected a CRS given as the WKT of WGS 84 or any projection on it (UTM zones, EPSG:3413, EPSG:3857), or as an upper-case `"EPSG:32610"`, with "to must be a Raster*, Spat*, sf or Spatial object". Such WKT names its datum `ENSEMBLE`, not `DATUM`. One effect: `prepInputs()` with a vector `to` and a remote GeoTiff in such a CRS (e.g. Sentinel or Landsat) always downloaded the whole file instead of the tiles it needed. Also, the windowed read of a remote GeoTiff now asks for HTTP/2 only over https (`GDAL_HTTP_VERSION = "2TLS"`), as some proxies mishandle the upgrade on plain http. `test-postProcessTo-crs.R`.
+
+* The `.wrap()` and `.unwrap()` generics now take only `obj` and `...`. Renaming their path argument from `cachePath` to `filebackedPath` made methods written for the old name inconsistent with the generic, so `R CMD check` of SpaDES.core 3.2.1 (on CRAN) gave a WARNING in "checking S3 generic/method consistency". Each method keeps its own arguments and defaults. `test-wrapGeneric.R`.
+
+* A `Cache()`d call given a subset of a file-backed `SpatRaster` could return the result for another subset of the same file. `.robustDigest()` digested the files, the dimensions and the layer names, but not which band of its file each layer reads, so `terra::subset(r, c(1, 1, 2))` and `terra::subset(r, c(2, 2, 1))` with the same names had the same digest; canClimateData's hindcast runs, which resample historical years, all got the first run's years from a shared cache. The digest now includes which band of which file each layer reads, unless the layers are every band of each file in order: digests of whole-file rasters are unchanged, so existing cache entries stay valid. `test-robustDigest.R`.
+
+* A cache lock file that could not be opened (too many open files, or a file owned by another user) stopped the job instead of being retried, with filelock versions that word the error "Can't open lock file" (its main branch and the PredictiveEcology fork). `acquireLockFile()` matched only "Cannot open lock file". It now matches both. `test-fileTypeAndLock.R`.
+
+* `prepInputs(fun = f)`, where `f` is a variable holding a function (e.g. `f <- data.table::fread`), stopped with "cannot coerce type 'closure' to vector of type 'character'" (#670). `process()` checked `fun`'s text for raster or terra readers with `grepl()`, which fails on a function. It now skips that check for a function, which a later check already covers. `test-prepInputs.R`.
+
+* `prepInputs()` with `to` (or `cropTo`/`maskTo`) and a remote GeoTiff URL reads only the tiles it needs (`prepInputsCOG()`), but when that read could not be done it silently downloaded the whole file instead: 6.5 GB for one SCANFI v2 layer. A `to` that does not overlap the remote raster now stops with an error, and any other fallback says it is downloading the whole file. The windowed read is also faster: GDAL now decodes with 4 threads and merges tile requests during the read (and only then), so a 300 km x 300 km SCANFI v2 read (100 million cells) takes about 8 s instead of 40 s. GDAL settings the user has set are left alone. `test-prepInputsCOG.R`.
+
+* `prepInputs()` with a large raster `to` and a remote GeoTiff is faster after the read: a 300 km x 300 km SCANFI v2 layer (100 million cells) takes 12 s in all instead of 30 s. `prepInputsCOG()` projected every cell of `to` only to get its extent; it now projects one point per pixel corner along each edge of `to`, so no edge cell is missed, together with GDAL's estimate for the empty grid of `to`, which catches a pole inside `to`. A `to` that cannot be projected (the whole globe into a conic projection) falls back to the full download as before, and a point or line `to` inside the remote raster is no longer taken as "does not overlap". `maskTo()` turned a raster `maskTo` into polygons before masking even when it was already on the grid of `from`, as it is after `projectTo()`; it now masks raster by raster then, with the same result. `test-postProcessTerra.R`.
+
+* `preProcess()` and `prepInputs()` with `verbose = 0` no longer print "Appending checksums to CHECKSUMS.txt ..." after each download. Three of the calls that write the checksums file did not pass `verbose` on, so the message used `getOption("reproducible.verbose")` instead; downloading 2,000 files into one folder printed it 2,000 times. `test-checksums.R`.
+
+* Rows could be lost from a `CHECKSUMS.txt` that several processes add to at once, e.g. the shared folder of `reproducible.destinationPathShared`: each process read the file, added its rows and wrote it back, and nothing kept two of these apart. Eight workers downloading 11,000 files into one shared folder left 365 rows, and some workers failed reading it. Each read-merge-write now holds a lock on the file (a hidden `.CHECKSUMS.txt.lock` beside it, as for a cache entry's tags). `test-checksumsConcurrent.R`.
+
+* A `Cache()` hit in a large cache folder is fast again, and no longer keeps other readers of the entry waiting while it rewrites tags. Since 3.2.1.9091 every save through `saveViaTemp()` listed the whole folder of the target to find the files the save had made; a hit rewrites the entry's tag file up to three times (accessed time, url records), so in a cache folder of 2.3 million files on GPFS one hit took 1 to 3 minutes where it had taken under a second, all of it holding the entry's lock: 390 jobs reading one entry ran one at a time. `saveViaTemp()` now writes into a hidden temporary folder of its own beside the target and lists only that. `Cache()` also releases the entry's lock as soon as a hit is loaded, before the url records are rewritten (they have their own tag lock, as after a memoised hit). `test-saveViaTemp.R`, `test-lockFileRemove.R`.
+
+* A download cut short part-way through the body is now finished instead of failing, when the server takes Range requests. Some servers end every connection after a fixed number of bytes (one ends each transfer at about 1.08 GB, with curl error 18 over HTTP/1.1 or 92 over HTTP/2), so a larger file failed on every retry. When the single-stream download in `dlGeneric()` ends early (a transfer error after some bytes arrived, or fewer bytes than `Content-Length`) and a HEAD request shows `Accept-Ranges: bytes`, it asks for the rest with `Range: bytes=<bytes received>-` (and `If-Range` with a strong `ETag`), one connection at a time, and appends the answer only if it is a `206` starting at that byte; up to `reproducible.download.resumeTries` requests (new option, default `5`; `0` turns this off). The finished file must have the server's full size. A server that answers `200` is not appended to, and the download fails as before. Downloads that complete in one transfer make the same single request as before. `test-download-resume.R`.
+
+* Downloading a GitHub release asset no longer fails with "HTTP 618" (`jwt:expired`), which GitHub returns when the signed link it redirects to has expired. `dlGeneric()` now retries a 618, 429 or 503 up to three tries in all, each a fresh request to the original url. `test-download.R`.
+
+* A job waiting on a cache lock no longer dies when the file system reports "Resource deadlock avoided" (EDEADLK) for a lock that is only held by another job. GPFS does this for a waiter in no lock cycle; `acquireLockFile()` now treats it as ordinary contention and keeps waiting (one message the first time). `test-lockDeadlock.R`.
+
+* A file another process was reading could be half-written: `writeTo()` removed the target and wrote straight onto its name (GDAL then reported "not recognized as a supported file format" to a second job reading the same GeoTIFF), and the cache save, `prepInputs()`'s saved download, the download sidecars, the cache result-hash index, tiled downloads and the pre-warm of `showCache()` wrote straight to their final names too. They now write a hidden temporary file beside the target and rename it over, so the target always holds a complete file; sidecars (`.aux.xml`, shapefile `.shx`/`.dbf`/`.prj`/`.cpg`) move with it, and the `SpatRaster` `writeTo()` returns points at the final file. Writing to a temporary file and moving it into place is one function, `saveViaTemp(x, path, ..., writer = NULL)`, now exported (the save function comes from the extension of `path` by the table `prepInputs()` uses, or from `writer`) for modules' own saves; it replaces the separate copies in `CacheGeo()`, `copyFile()`, the url log and the checksums file (`CHECKSUMS.txt`). The one other place is the streamed download in `prepInputs()`, which writes a `.part` file and then calls `.renameOver()`. `test-saveViaTemp.R`.
+
+* With a Postgres (or other server) database in `options(reproducible.drv)`, `Cache()` said "Using DBI backend." on every call, and `clearCache()` with no other arguments deleted the cache files but left every row in the database table, so the cleared entries still showed in `showCache()`. `clearCache()` now empties the table. A set `reproducible.drv` or `reproducible.conn` still means the DBI backend whatever `reproducible.useDBI` is (now documented in `?reproducibleOptions`); `Cache()` says so once, when it switches DBI on, and how to go back to the file backend. `test-cacheDrvOption.R`.
+
+* On the DBI backend, looking up one cache entry no longer reads the whole cache table. `showCache(cacheId = )` read every row and filtered in R, and the table had no index on `cacheId`, so `Cache()`'s own lookup and `showCacheFast()` scanned it too. `showCache(cacheId = )` now asks the database for those entries only, and the table gets an index on `cacheId` (made with the table, or on first lookup for an existing cache). On a 500,000-entry cache, `showCache(cacheId = )` went from 4.9 s to 44 ms and `showCacheFast()` from 280 ms to 5 ms; both no longer grow with the cache.
+
+* Downloading from Google Drive without `httr2` works again with googledrive 2.2.0, which dropped the `verbose` argument of `drive_download()` ("unused argument (verbose = TRUE)").
+
+* The "Object to retrieve" message named a cached entry by the format of a file-backed object inside it (e.g. `2eb795ae5a8fe182.tif` for a `simList` holding a raster) instead of the entry's own file. The message only; what is loaded was always right. `test-cache.R`.
+
+* `prepInputs()` with a Google Drive folder as `url` fetches only what it needs: the `archive` alone when the folder holds it, otherwise `targetFile` with its companions as `alsoExtract` says for a url (as `?prepInputs` documents). It fetched every file in the folder: reading a 100 KB table from a zip in a folder of ten model zips downloaded all of them, about 2.8 GB. `alsoExtract = "similar"` fetched nothing and `NA` failed. With neither `archive` nor `targetFile`, the whole folder is fetched as before. A folder on a shared drive the account is not a member of, which `googledrive::drive_ls()` cannot list ("Shared drive not found"), is now listed by a search across all drives, so an account given access to the folder alone (e.g., a service account) can read from it.
+
+* A first `prepInputs()` download of an archive into a `destinationPath` reached through a symlink extracted no files and failed with "Please install.packages('archive')", though `archive` was installed. `preProcess()` normalizes a new `destinationPath` before creating it, so the symlink stays in its path; `makeRelative()` then compared files not yet extracted (symlink kept) with the folder (now resolved), took every needed file to be outside it, and asked to extract none. `makeRelative()` now retries with the base as given on every OS, not only macOS. A rerun worked, because the folder then existed. `test-paths.R`, `test-archiveHelpers.R`.
+
+* When every attempt to list or extract an archive fails, the error now gives each attempt's message, starting with the one made with all extraction tools. Each retry drops a tool, so the error reported was always the last attempt's "Please install.packages('archive')", whatever had gone wrong. `test-archiveHelpers.R`.
+
+* `Cache(useCloud = TRUE)` downloading an entry saved in another `cacheSaveFormat` (e.g. qs2 on Drive, rds locally) also wrote its `.dbFile` under the local format's name, so qs2 data sat in a `.dbFile.rds`: with `cacheSaveFormat = "rds"` every such download failed ("unknown input format"), and otherwise the stray file was left behind. Once the entry's other files were removed, that lone `.dbFile` was taken for the entry saved in another format, loaded as the result and deleted, and `Cache()` failed with "cannot open the connection". Downloaded files now keep their cloud names, and a lone `.dbFile` is no longer taken for a stored object (the entry is recomputed). `test-cacheSaveFormatSwitch.R`.
+
+* The download ledger (`prepInputsLog()`, and the url tags on cache entries) now holds every access, however `prepInputs()` was called or cached. Fixed: (1) a `Cache()` call that hit inside another `Cache()` that was computing did not pass its urls to the outer entry, so the outer entry's later hits replayed nothing (in SpaDES, an event computed around an inner `Cache(prepInputs())` hit); (2) urls read inside a `Cache()` whose function then failed were dropped; (3) a hit replayed every url under the first url's function name, with no `targetFile`, `archive` or `alsoExtract` and the current call's `destinationPath`: each url is now stored whole in a `reproducible.urlRecord` tag and replayed as recorded, and `urlLog()` can return `targetFile`, `archive`, `alsoExtract` and `destinationPath`; (4) with `reproducible.urlLog` set to an environment (as SpaDES.core does during `spades()`) or a function, nothing reached `prepInputsLog()`; (5) accesses in forked children (`parallel::mclapply()`) were lost: they now reach the parent's ledger and its open `Cache()` call; (6) `prepInputs(dlFun = )` with no `url` was not recorded. A local file read with no `url` (and no `dlFun`) is now recorded too, as `local:<absolute path>` in the `url` column, so the ledger lists every input `prepInputs()` read. `test-urlLog.R`.
+
+* `copyFile()` (its `file.copy` route) writes a temporary file beside the destination and renames it into place, instead of writing into the destination. A process reading the destination at the same time (several jobs sharing a file) no longer sees a half-written file, and a hard link at the destination is replaced, not written through. Modification times are kept, and `overwrite = FALSE` still leaves an existing destination alone. `CacheGeo()` and the cache restore use it, replacing two copies of the same temp-and-rename code.
+
+* `copyFile()` behaviour changes: a failed copy is now an error (it returned silently), and a folder `to` returns `<to>/<basename(from)>`. An undefined `toDir` when `to` is an existing folder (rsync and robocopy routes) is fixed. On Linux without `rsync`, or when `rsync` fails, a copy to another folder over an existing file kept the old file; it now falls back to the `file.copy` route.
+
+* `Cache(useCloud = TRUE)` now warns when uploading a cached object to Google Drive fails, naming each file that failed and why. The failure check tested the whole list of upload results instead of each one, so it never fired: a failed upload printed only googledrive's error and the cloud copy was silently incomplete. The local cache is unaffected, and the run still continues.
+
+* `.remoteMetadata()` (the saved Google Drive and HTTP HEAD answers used offline) rewrote the saved answer on every call that reached the remote, even when nothing had changed, so parallel jobs queued behind one clear, save and lock per file checked. It now reads the saved answer and replaces it only when the fields that identify the content differ (Drive: `id`, `name`, `md5Checksum`, `modifiedTime`, `size` per row; HEAD: ETag, content length, content disposition, not the per-request `Date`). The remote is still asked every time and its fresh answer is returned.
+
+* `prepInputs()` can again read a public Google Drive file when `gargle_oauth_email` is set but there is no token for it, as on a CI runner. The sign-in failed with "Can't get Google credentials", was retried for about 94 s, and then the anonymous read tried to sign in again and failed the same way. That error now ends the sign-in attempt at once and the read goes ahead anonymously.
+
+* A `Cache()` hit no longer turns an `sf` result into a `SpatVector` (or the reverse) just because the call's spatial argument has that class. Since 3.2.1.9066 every hit was converted to the class of the first `sf`/`SpatVector` argument, so `Cache(f, studyArea = <SpatVector>)` for a function that always returns `sf` gave `sf` the first time and a `SpatVector` on every later hit. The entry now records the class of that argument when it is saved, and a hit is converted only when the saved output had the class of its input and the current input has the other class. Entries saved before this are returned as they were stored.
+
+* `Cache(useCache = "overwrite")` on an existing key no longer lets a second process into the locked section. `clearCache()` listed the entry's `<cacheId>.lock` and `<cacheId>.tags.lock` files among the entry's files and deleted the lock the caller was holding, so the next process locked a fresh file and both ran at once. `clearCache()` now never removes lock files of an entry (only the holder removes its lock, on release), and `rmFromCache()` no longer deletes the tags lock after releasing it.
+
+* A single Cache hit printed its "Object to retrieve" and "Loaded!" messages several times when `prepInputs(fun = <long call>)` formatted over several lines, or when the cached object was stored in more than one file (e.g., a `.tif` and its `.xml`). Each is now one message; cache keys are unchanged.
+
+* `prepInputs()` no longer keeps a download that is shorter than the file on the server. Every download was first written under `tempdir2()`; on an HPC node whose `tempdir()` is a 500 MB tmpfs, a 3.4 GB GeoTIFF filled it and was kept as 524 MB. A failed write only warned, so the download ran on, reported every byte as done, and the short file was checksummed, given a `.hash` sidecar and used by every later call. A download is now staged in a hidden folder inside `destinationPath` (under `tempdir2()` only when there is no `destinationPath`), so it is on the destination's file system and is hard-linked into place, not copied a second time. It is written under a temporary name and moved into place only when the bytes on disk match the bytes received and the server's `Content-Length`; otherwise it fails and is retried once, then stops. A copy that fails part-way (`hardLinkOrCopy()` across file systems) is now an error, not a short file. A `.hash` sidecar now records the file's size, and a local file of another size is downloaded again; a sidecar written before this is checked against the server's size while the server's ETag still matches. The "downloaded ... in Ns" progress line now gives seconds (it gave minutes for a long download). `purgeChecksums()` now writes CHECKSUMS.txt in the format `Checksums()` reads; it wrote commas, which `Checksums()` read as a single column. Warnings raised during a download are now recorded for its error handling (`warnings =` was passed to `withCallingHandlers()` instead of `warning =`), so the SSL retry can see them.
+
+* `clearCache(cacheId = )` (and so `Cache(useCache = "overwrite")`, which Google Drive metadata checks use) listed every file in the cache storage folder, about 45 s for 1.6 million files, while `Cache()` held the entry lock. For up to 20 cacheIds it now lists only the files of those ids (`<cacheId>.*` and `<cacheId>_*`, the same files as before), about 1 s. More ids still use one full listing.
+
+* `isConnectionError()` is now `TRUE` when googledrive fails with "Can't get Google credentials" (no Google token at all, as on an HPC compute node), also when it is the parent of a wrapping error. `CacheGeo()`, `CacheGeoRead()`, `CacheGeoWrite()` and the other Drive fallbacks then use the local copies, as they already do with no internet, instead of stopping.
+
+* Digesting a call with an empty argument, such as `x[, 1]`, no longer fails with `argument "el" is missing`. The error came from the S4 digest of calls added in 3.2.1.9080 and stopped any `Cache()` whose arguments held such a call.
+
+* `Cache()` of a braced pipe, e.g. `{ prepInputs(..., cropTo = area) |> terra::aggregate(fact = 8) } |> Cache()`, now keys on the terra objects the expression uses. A call's digest was the digest of its printed text, and a live `SpatVector` or `SpatRaster` prints as a pointer, so different areas got the same cacheId and the second returned the first one's result. Each S4 object inside a call is now digested with `.robustDigest()`; calls without one keep their cacheIds.
+
+* A Google Drive 403 whose reason is `userRateLimitExceeded` or `rateLimitExceeded` ("User rate limit exceeded", the per-user request quota that many workers writing to Drive at once hit, e.g. `CacheGeoWrite()`) is retried with the wait above. It was classed with the permission 403s and raised at once, although Google documents it as retriable with backoff.
+
+* The metadata of a file on a web server (the `HEAD` request `prepInputs()` makes for a non-Drive URL: ETag, size, date, file name) now works with no internet, as the Google Drive lookup does: the server is asked whenever it can be reached and the headers last seen online are used, with a message, when it cannot (`isConnectionError()`). With nothing saved, or any other error, the error is raised as before. Both lookups now share one saved-answer store.
+
+* Google Drive metadata (`drive_get()` in `prepInputs()`'s download and `drive_ls()` for a folder) now works with no internet. The answer was wrapped in `Cache()`, which evaluated the Drive call before looking the entry up, so Drive was asked on every call and a cache hit still failed offline. Drive is still asked every time it can be reached (a changed remote file is seen); the answer is saved in the cache keyed on the id, and when Drive cannot be reached (`isConnectionError()`) the answer last seen online is used, with a message. With nothing saved, or any other error, the error is raised as before.
+
+* A `CacheGeoLedger()` on Google Drive read or written with no internet now says the remote is unreachable (the read uses the local copy; the write saves locally and keeps the rows as pending, as a shared-disk ledger does). `checkAndMakeCloudFolderID()` swallowed a connection error as "no such folder", so a read said "no file on the remote yet" and a write stopped trying to create the folder.
+
+* `prepInputs()` on a URL behind a Cloudflare browser check (e.g. Statistics Canada's census boundary files) now stops after one request and says the server needs a web browser, with the usual manual-download instructions. It used to retry and fail with a bare `HTTP 403 Forbidden`, or call it a permissions issue. No setting can get past such a check from R; `reproducible.useragent` does not help.
+
+* Lock files are deleted when their lock is released, so a cache no longer keeps one empty `<cacheId>.lock` and `<cacheId>.tags.lock` per entry for ever (460,000 in one 233,000-entry cache, doubling every scan of `cacheOutputs/`). This needs PredictiveEcology/filelock >= 1.0.3.9002, whose `lock()` notices a lock file deleted while it waited; with another filelock, or on Windows, the files are kept as before. `options(reproducible.lockFileRemove = FALSE)` keeps them, for use while processes with an older filelock share a cache with newer ones. A `Cache()` miss also no longer lists the whole storage folder to find the entry's files.
+
+* `Cache()` no longer reads every entry of a file-based cache each time it saves a result larger than 5 MB. To store an identical result as a link rather than a second copy, it called `showCache()` on the whole cache, which took 7 minutes per save in a cache of 230,000 entries. A small index of big results by their hash, in `resultHashes/` beside `cacheOutputs/`, now finds an identical result directly. Entries saved before this change are not linked to. `showCache()` of a large file-based cache is also faster: it lists the folder once and no longer rebuilds the table of file readers for every entry.
+
+* A file that `prepInputs()` sends to a mirror through `reproducible.urlRemap` is downloaded in parallel pieces again, as the remap intends. `prepInputs()` remaps the url before downloading, so the downloader saw only the mirror url, which maps to itself, took it as not remapped and used a single stream.
+
+* `preProcess()` now applies `reproducible.urlRemap` to a Google Drive URL before contacting Drive, as `prepInputs()` already did. It first asked Drive for the file's metadata to guess its name, so a file the user cannot see failed with a 404 even when the remap sent it to a public mirror.
+
+* `Cache()` of a file-backed `SpatRaster` now also stores the companion files that exist beside its file (`.aux.xml`, `.ovr`, `.msk`; `reproducible.sidecarCandidates`), and restores a deleted one beside the file that is still there. With recent terra/GDAL a GeoTIFF's categories live only in the `.tif.aux.xml`, so a cache hit after the original files (or just the `.aux.xml`) were deleted returned a raster with no categories. `Filenames()` is unchanged.
+
+* On a cache hit, a file-backed raster saved relative to an anchor that is another process's temp directory (SpaDES.core's `terraPath`, which holds `spat_<hash>_<pid>_<x>.tif`) is restored under the cache, not into that directory (completes #601). The anchor branch of `remapFilenames()` had no foreign-tempdir check, so the object was backed by a dead worker's scratch file that a clean-up deleted ("[readStart] file does not exist"). Entries already in the cache are fixed without re-caching.
+
+* `CacheGeo()` with the old arguments returns what the old `CacheGeo()` returned again: `NULL`, not a 0-row `sf`, when it finds no rows for `domain` (or there is no ledger file) and writes nothing; the whole ledger after a write, not only the rows for `domain`; and, with no ledger file and `action = "nothing"`, the rows `FUN` returns (not written). fireSense_dataPrepFit tests the result with `is.data.frame()`, so an ELF with no ledger row was taken as fitted and the run stopped. Calls with the new arguments are unchanged.
+
+* `CacheGeo()` with the old arguments (`targetFile`, `domain`, ...) chooses rows as the old `CacheGeo()` did again: every row that intersects `domain`, one that only touches it included, and none unless together they cover it (with `bufferOK = TRUE`, after a 10 km buffer). The rebuild had turned `bufferOK = TRUE` into a sliver `tolerance` of 2.5% of the ledger's extent, so a narrow polygon's own row was dropped: fireSense_dataPrepFit got 0 rows for ELF 13.1 and stopped. Calls that give `match` are unchanged.
+
+* `CacheGeoWrite()` (and `CacheGeo()` writes) to a Google Drive ledger lost rows that other writers had added. The fetch before the merge went through `prepInputs()`, which kept a local copy that matched its own CHECKSUMS.txt (or the `destinationPathShared` copy), so a writer merged onto an old ledger even with no other process running; it is now downloaded directly. And only a shared-disk ledger was locked, so two processes could both read, then both push, and the later push dropped the other's rows (FireSense, 2026-10-08). The whole read, merge and push is now held under a file lock for a Drive ledger (in the user's cache directory, so all of a user's processes on one machine share it) and for a local-only ledger (beside the file) too.
+
+* `prepInputs()`/`preProcess()`: on Windows without httr2, a download no longer corrupts a binary file such as SQLite. The `download.file()` fallback now uses `mode = "wb"` (#635).
+
+* `CacheGeo()` with the old arguments stopped with "`area` is required" when an object for `FUN` in `...` had a name that is the start of `ledger`, `area`, `compute`, `match` or `tolerance` (e.g. `le = le`, as in fireSense_spreadFit and fireSense_ignitionFit): R partially matched it to that argument, which came before `...`. `...` now comes first in `CacheGeo()`, so those arguments must be named in full; unnamed arguments are still `ledger`, `area`, `compute`, ... in that order.
+
+* The rows `CacheGeo()` and `CacheGeoWrite()` return after a write hold copies of the new rows' list-column objects: `.geoMerge()` (R/cacheGeoFamily.R) passed them through `as.data.frame()` on a data.table, which `copy()`s. A copied xgboost model is a new booster, equal but not identical to the one `FUN`/`compute` returned (fireSense_ignitionFit tests that it is). The merge now uses `setDF()`, so nothing is copied.
+
+* `Cache()` (R/cache.R, `returnInClassOfInput()` in R/cache-helpers.R) now returns a cache hit that is an `sf` or `SpatVector` in the class of the first `sf`/`SpatVector` argument of the call. Because `sf` and `SpatVector` share a cacheId (`reproducible.digestVersion` >= 4), a call first cached with one class used to return that class when rerun with the other. The cacheId is unchanged.
+
+* An existing but empty directory `targetFile` (e.g. an ESRI `x.gdb/` left by an earlier failed run) counted as present: `Checksums()` (R/checksums.R) gives every directory the checksum `"dir"`, so it matched its `"dir"` row in CHECKSUMS.txt whatever it held. `preProcess()` then skipped download, extraction and the copy from `destinationPathShared`, and returned the empty directory. A `"dir"` row now passes only when the files recorded under it exist (or, with none recorded, when the directory is not empty). `linkOrCopy()` also no longer warns "already exists" for a destination directory that is already there.
+
+* `linkOrCopy()` (R/preProcess.R), given a directory, created an empty directory at the destination, linked none of its files, and still reported "Hardlinked ... no copy/copies made". A `targetFile` that is a directory, such as an ESRI file geodatabase (`x.gdb/`), could then arrive empty when `preProcess()` linked it from `destinationPathShared`. It now links every file inside the directory.
+
+* `formatCheck()` (R/DBI.R) errored with "argument is of length zero" when no cache file existed yet and `reproducible.cacheSaveFormat` was unset, as in a fresh subprocess while another process is still writing the entry (`NULL == "check"`). It now falls back to rds, as it already did for `"check"`.
+
+* `prepInputs()`/`preProcess()` with a `dlFun` that fails no longer saves the error object at `targetFile` (R/download.R, `downloadRemote()`); it stops with the `dlFun` error message and writes nothing, so the next call does not pick up the error as data.
+
+* `prepInputs()`/`preProcess()` with a `dlFun` that fails no longer saves the error object at `targetFile` (R/download.R, `downloadRemote()`); it stops with the `dlFun` error message and writes nothing. A quoted-call `dlFun` is now evaluated once, with `targetFile` and `destinationPath` as `prepInputs()` uses them (the shared store when `reproducible.destinationPathShared` is set); only an object-not-found failure falls back to searching the calling frames, as before.
+
+* `.wrap()` of a file-backed `SpatRaster` (R/exportedMethods.R, `wrapSpatRaster()`) only recorded the file's location, so a wrapped object saved with `saveRDS` could not be restored once the original file was gone. A new `copyFiles = TRUE` (passed through `...`) copies the backing file(s) into `cacheOutputs/` under `cachePath`, the place `.unwrap()` reads from, using the same helper `Cache()` uses. The default is unchanged, so `Cache()` does not copy twice.
+
+* The first path argument of `.wrap()`, `.unwrap()` and their methods is now `filebackedPath` (it was `cachePath`): it anchors and stores file-backed objects whether or not `Cache()` is involved. `cachePath` still works, silently for now; a deprecation message will follow once SpaDES.core and clusters use `filebackedPath`. Packages that define `.wrap`/`.unwrap` methods (e.g., SpaDES.core's `simList` methods) should rename their formal; `Cache()` now passes `filebackedPath`.
+
+* `cropTo()` with a raster `cropTo` in another CRS no longer reprojects the whole raster to get its extent. That took minutes for a 5000 x 5000 raster, and terra's grid snapping left the extent up to one cell too large or too small. It now projects 201 points along each edge of the extent, which matches the true footprint. A new help section, "Cropping to a raster in another CRS" in `?postProcessTo`, compares the methods.
+
+* `reproducible.leaveOnDisk` (default `TRUE`) now sets `terraOptions(todisk = TRUE)` during `postProcessTo()`. It used to set `memfrac = 0` whenever `memfrac` was at terra's default `0.5`, which made `terra::project()` about 15 times slower (34 minutes instead of under a minute for one SCANFI study area). `memfrac` is no longer set to 0.
+
+* `postProcessTo()` warns when `terraOptions(memfrac)` is below 0.1 (including 0) and uses `memfrac = 0.1` for the call, because lower values make terra very slow. To keep rasters out of memory, set `terraOptions(memfrac = 0.1, todisk = TRUE)`.
+
+* `CacheGeo(action = "update"/"append")` stopped with "ALTLIST classes must provide a Set_elt method" when the ledger already had a row and a list-column held an xgboost model (`fireSense_ignitionFit`'s fits): the existing and new rows were joined through `as.data.table()`, whose `copy()` fails on that object. They are now joined with `rbindlist()` on the data.frames as they are.
+
+* Replacing a file that other processes may be reading no longer leaves its path missing.
+  `linkOrCopy()` unlinked the destination and then linked or copied onto it, and `prepInputs(purge = 7)`
+  moved the local copies aside for the whole download, so a second process reading the file (two
+  FireSense workers on one input, 2026-09-29) stopped with "The file does not exist".
+  `linkOrCopy()` now makes the new file under a temporary name beside the destination and renames it over
+  (on Windows, where an existing destination can block the rename, the old file is removed first).
+  `purge = 7` fetches into a scratch directory inside `destinationPath` and swaps each file in that way,
+  leaving the old copies untouched if the download fails; a Google Drive folder `purge = 7` replaces its
+  `destinationPathShared` copies the same way instead of unlinking them.
+
+* The header comment of `R/urlLog.R` said the default `reproducible.urlLog = NULL` keeps tags only and no
+  in-memory session log. The code fills the in-memory log in the default and `TRUE` modes, as `?prepInputsLog`
+  says; the comment now matches. Comments only, no change in behaviour.
+
+* `?prepInputs` starts with a short Features table linking each feature to its argument, option or section.
+  `?reproducibleOptions` no longer says the default `reproducible.urlLog = NULL` keeps no in-session list.
+
+* `Cache()` no longer writes a copy of every file-backed raster beside its original when it memoises
+  a result (`reproducible.useMemoise = TRUE`). The memoised entry is now the wrapped object, whose
+  rasters point at the cache's own files, on every path (a new result, a disk hit, and
+  `loadFromCache()`), and a memoise hit restores files the way a disk hit does. Two processes that
+  shared an output folder used to write the same `<name>_1.tif` copy and corrupt it.
+
+* `Copy()` of a file-backed `SpatRaster` now follows its documentation: with no `filebackedDir` the
+  copy goes to a fresh temporary directory, `NULL` makes no copy, and a directory takes the copy.
+  It never writes beside the original.
+
+* `nextNumericName()` cut a file name at its first dot, so a name with a dot in it
+  (`x_4.2.2.tif`) always got `_1`.
+
+* Restoring a file-backed raster from the cache no longer deletes and rewrites a destination that
+  already holds it, and a new file is written under a temporary name and renamed into place, so
+  another process never reads it half-written (new internal `publishFile()`). The destination is
+  a copy, never a hard link, so overwriting it in place cannot change the cache's file.
+
+* A cached `SpatRaster` that uses some of its file's layers keeps their order, and a layer used
+  more than once (a stack sampled with replacement) is restored as many times; the order used to
+  come back reversed and repeats were dropped.
+
+* With `options("reproducible.cacheSaveFormat")` unset (the default since 3.2.1.9046), a `Cache()`
+  hit on a `qs2` entry rewrote its tag file (`<cacheId>.dbFile.qs2`) with `saveRDS()`. The next hit
+  could not read it and failed with "qs is required but not yet installed". The tag file is now
+  written in the format its file name says. A tag file already damaged this way is now read as
+  rds and saved back as `qs2` on its next hit, and `loadFile()` no longer asks for `qs` when `qs`
+  is only a fallback candidate.
+
+* `CacheGeo(action = "update", ...)` returned the existing row and never evaluated `FUN` when
+  `domain` was already covered by an existing entry, so a refit (e.g. `fireSense_SpreadFit` with
+  `refitExisting = TRUE`) was silently discarded. `FUN` is now evaluated and the matching row(s)
+  replaced, keyed on the `polygonID` column when present on both sides, otherwise on exact
+  geometry equality. This is step 1 of the planned `CacheGeo` redesign.
+
+* `options("reproducible.cacheSaveFormat")` now defaults to `NULL` instead of `"rds"`. A session
+  that never set the option was indistinguishable from one that explicitly chose `"rds"`, so
+  reading an existing `qs2` cache entry (via `loadFromCache()` or a `Cache()` hit) silently
+  converted it to `.rds` on disk. With the option unset, an entry is now read in whatever format
+  it is already stored in and is never converted; new entries are still saved as `.rds`. Setting
+  the option explicitly (`"rds"`, `"qs2"`, ...) keeps the previous behaviour, including converting
+  an existing entry to the requested format.
+
+* `swapCacheFileFormat()` re-saved an entry in its new `cacheSaveFormat` without carrying over its
+  existing tags, because its callers never passed `userTags`; `saveToCache()` then defaulted to a
+  single `"otherFunctions"` tag, and the old entry (with its real tags) was removed. A format swap
+  (e.g. changing `options(reproducible.cacheSaveFormat = ...)`) now carries the entry's existing tags
+  forward, on both the file-backed and DBI cache backends. On the DBI backend, the swap also deleted
+  the newly-saved row along with the old one, because `rmFromCache()` there deletes by `cacheId` only
+  (no per-format column); the old entry is now removed before the new one is saved.
+
+* `.wrap()` no longer requires terra to cache a `data.table`: it shared the terra-only branch that
+  deep-copies a `data.table`, so `Cache()` of a `data.table` failed where terra is not installed.
+
+* With `reproducible.useMemoise = TRUE`, `Cache()` memoised the object it returned, not a copy, on a
+  first run. Changing the result in place (e.g. a `data.table` with `set()` or `:=`, or a later event
+  changing a `simList`) changed what the next memoised hit returned. Every memoise write now goes through
+  `memoiseAssign()`, which stores `makeMemoisable()` of the object.
+
+* With `reproducible.useMemoise = TRUE`, `loadFromCache()` and `Cache()` store different forms of an
+  object in the shared memoise environment, and each read only its own. A `Cache()` hit after
+  `loadFromCache()` returned a `simList` as a plain `list`; `loadFromCache()` after a `Cache()` hit
+  returned a `SpatRaster` still packed. Both now read through one function, `memoiseGet()`, which
+  handles either form. SpaDES.core's `cacheChaining` jump calls `loadFromCache()` between `Cache()` hits.
+
+* `saveToCache()` no longer memoises. `Cache()` overwrote that entry straight away, so it was an
+  unwrap on every cache miss for nothing.
+
+* `CacheGeo()` reads a local `targetFile` again when its content has changed. The read was cached on the
+  file's name alone, so after another job appended to the file, every later call returned the first
+  version. It is now keyed on the file's md5, as a Google Drive file already was. `useCache = FALSE` now
+  also reaches that cached read; before, only `options(reproducible.useCache = FALSE)` switched it off.
+
+* `CacheGeo()` can update a `.gpkg` `targetFile`. A `.gpkg` names its geometry column `geom`, and the append
+  step used `$geometry`, so it failed; `checkNameHasGeom()` also broke the `sf` object when renaming the column.
+  Before the fix above, the test never reached this: the `.gpkg` read returned the cached `.rds` read instead.
+
+* `prepInputs()` no longer fetches the sf "guessing a driver" web page when the caller supplied both the file
+  and `fun`. For a file extension it did not know, it looked the extension up (with rvest, over the network)
+  even though nothing was left to guess, so a call such as fireSenseUtils' lightning data (`.txt` files read by
+  an explicit `fun`) made rvest look required.
+
+* `clearCache()` removes an entry's file-backed files again. They are stored as `<cacheId>_<name>`, but since the
+  speedup in 3e5b888b (2025-11-03) `clearCache()` recognised an entry's files only as `<cacheId>.<ext>`. Entries that
+  also tag their files (a plain `Cache()` call) were still cleaned through the tags; others, such as a cached SpaDES
+  `simList`, left their rasters behind.
+
+* `linkOrCopy()` (used by `Cache()` to store file-backed objects) no longer empties a file that is already
+  in place. When some files could not be hard-linked (e.g., on another filesystem), the copy fallback also
+  received a file that was being kept because its destination already held it. If that destination was a
+  hard link of the source, `file.copy()` truncated both to 0 bytes: a cached terra raster and its cache copy
+  were emptied, and the job then failed with "[rast] cannot open this file as a SpatRaster". The link
+  results were one element shorter than the file list and were recycled over it.
+
+* A `Cache()` call nested inside another is now counted as nested whether or not any `userTags` are
+  present. The nesting level was only incremented when some `userTags` existed, and a non-skipped
+  outer `Cache()` supplies one (`outerFunction:<name>`) but a skipped one does not. So under an outer
+  `Cache(useCache = FALSE)` or `useCache = 0` without `userTags`, an inner `Cache(useCache = TRUE)`
+  was cached, while the same call with `userTags` on the outer call was skipped; numeric `useCache`
+  levels were miscounted the same way. Both now follow the documented rule: a nested `TRUE` takes the
+  outermost call's `useCache`. Behaviour change: code that relied on an untagged
+  `Cache(useCache = FALSE)` leaving inner `Cache()` calls on will now see them skipped.
+
+* On the file backend, tag changes to a cache entry were not locked. Each one reads the entry's tag file,
+  modifies it and writes it back, so processes sharing a cache could silently drop each other's tags --
+  the `accessed` tag written on every cache hit, and tags written by callers such as SpaDES.core's
+  `cacheChaining`. Every write to a tag file (`.addTagsRepo()`, `.updateTagsRepo()`, `saveDBFileSingle()`,
+  `rmFromCache()`, and the format rewrite in `showCache()`) now holds `<cacheId>.tags.lock`.
+
+* `Cache()`, the shared-input stash and tag writes now lock through one function, `acquireLockFile()`. A
+  process waiting on a `Cache()` lock takes it as soon as it is released, instead of re-checking every 2.5 s.
+
+* With `useCache = FALSE`, a `Cache()` call in the `Cache(fn(args))` or `fn(args) |> Cache()` form
+  that also carried an argument `Cache()` does not have (e.g. a typo such as `.omitArgs = ` for
+  `omitArgs = `) failed with `could not find function "FUN"`: the bypass took the stray argument
+  as a sign of the `Cache(fn, args...)` form and called the already-evaluated result. It now calls
+  only a function; anything else is returned as the result, as when caching is on.
+
+* `reproducible.showCachePreWarm` now defaults to `interactive()` instead of `TRUE`. The pre-warm
+  only pays off when a later `showCache()` in the same session finds it finished, which is what
+  a person at the console waits for; a batch run (`Rscript`, `R CMD BATCH`, callr or future
+  workers, knitr) rarely does. Set the option or `R_REPRODUCIBLE_SHOWCACHE_PREWARM` to turn it on
+  there. An R session started with `R --interactive`, as the SpaDES.project queue workers are,
+  is interactive, so those workers still switch it off explicitly.
+
+* On a cache hit, a file-backed `SpatRaster` that had been produced in a temporary
+  directory belonging to another process -- terra's `tempdir` when it is not this
+  session's `tempdir()` (e.g. one scratch disk shared by many workers), or another R
+  session's `Rtmp*` -- is no longer restored to that path just because the file still
+  exists. The file there is named for the process that produced it, so the next clean-up
+  of that process's temp files removed it from under the live object ("[project] cannot
+  create dataset from source"). Such rasters now come back under the cache. A raster in
+  this session's own `tempdir()` is still restored to its original path.
+
+* The `showCache()` pre-warm process (`prepopulateCacheAsync()`, and `Cache(showSimilar = TRUE)`)
+  now exits when its scan is done. It sent its result back through the fork's pipe, and an
+  attached fork stays alive until the parent collects it (a result larger than the pipe buffer
+  even blocks in the write). A batch job that never calls `showCache()` again never collects,
+  so every such job kept an idle ~400 MB process for its whole run, and the process outlived
+  the job if the job was killed. The fork is now detached: it writes its result to a temporary
+  file and exits, and the next `showCache()` call reads that file.
+
+* `prepInputs()`'s `overwrite` now applies only to the `writeTo` file, as its help page
+  said. It was also passed to `preProcess()`, where it never caused a re-download (a file
+  matching `CHECKSUMS.txt` is kept either way) but did decide whether a damaged local copy
+  could be replaced: under the default `overwrite = FALSE`, re-running a call over such a
+  file stopped with "already exists ... Use overwrite = TRUE?". A file that fails its
+  checksum is now downloaded again and replaced whatever `overwrite` is, with a message
+  naming the local copies (both, when `reproducible.destinationPathShared` is set).
+
+* When `overwrite` is not supplied, `prepInputs()` replaces its own `writeTo` output, so
+  re-running a call (e.g., after a `Cache` miss from a changed module set) no longer stops
+  with "already exists and `overwrite = FALSE`". An explicit `overwrite = FALSE` still
+  stops. Seen through `LandR::prepInputs_SCANFI_LCC_FAO()` in `Biomass_borealDataPrep`.
+
+* `purge = 7` now downloads again. It sets aside every local copy of the call's files --
+  in `destinationPath` and, with `reproducible.destinationPathShared`, in the shared stash --
+  drops their `CHECKSUMS.txt` entries, and downloads, extracts and links them as on a first
+  run; the old copies are put back if the download fails. Before, it only dropped the
+  entries, which were then rebuilt from the files on disk, so nothing was downloaded and a
+  damaged file was accepted. The checksum-mismatch error now names every local copy and
+  suggests `purge = 7` instead of deleting files by hand.
+
+* A Google Drive folder `url` now decides which files to fetch by `CHECKSUMS.txt`, like a
+  single file: a file whose entry matches is kept, a missing or mismatched one is fetched,
+  and `purge = 7` fetches them all. It used to go by file name only, with `overwrite` as the
+  switch to fetch again.
+
+* `preProcess(overwrite)` no longer does anything and is deprecated: it is accepted, with a
+  one-time message pointing to `prepInputs(overwrite)` and `purge = 7`.
+
+* `Cache(useCloud = TRUE)` now accepts a Google Drive folder URL that ends at the folder id,
+  the form Drive's address bar gives. `checkAndMakeCloudFolderID()` took the id out with a
+  pattern that needed at least one character after it, so
+  `https://drive.google.com/drive/folders/<33-character id>` became a 32-character id. That
+  still looked like an id, so Drive was asked for a folder that does not exist and the call
+  stopped with "File not found". A URL with `?usp=...` after the id was unaffected, which is
+  why this went unnoticed. The id is now read with the same helper `prepInputs()` uses for
+  Drive URLs.
+
+* `linkOrCopy()` no longer replaces a target that already holds byte-identical content.
+  It unlinked every existing target before linking, so the same bytes were given a new
+  inode and every other path hardlinked to the old one was stranded as a private copy.
+  This bit hardest through `extractFromArchive()`, which unpacks to a temp directory and
+  then moves the results to `exdir` -- and `exdir` is `destinationPathShared` itself
+  whenever the lookup has redirected `destinationPath` there. Each extraction therefore
+  destroyed the copy every other destination was sharing, and the next one destroyed that.
+  Measured on a 15-worker run: `CA_FAO_forest_2019.tif` collected three inodes in twenty
+  minutes, each orphaned at `nlink = 1`. Four sequential destinations now hold one inode
+  with `nlink` 2, 3, 4, 5; before, the stash inode changed and the count reset.
+
+* `linkOrCopy()` no longer calls `file.link()` with zero-length input, which errors with
+  `no files to link from` rather than returning `logical(0)`. A set consisting only of
+  directories reached it; inside `extractFromArchive()` the error was swallowed and
+  retried until the extraction fallbacks ran out, surfacing as a misleading
+  `Please install.packages('archive')`.
+
+* `preProcess()` now lets only one process at a time fill `destinationPathShared` for a
+  given input, so concurrent callers share one copy instead of each keeping their own.
+  Filling the stash for one input takes several steps -- read `CHECKSUMS.txt`, download,
+  extract, hardlink in, append the rows -- and nothing serialised them. Every process read
+  the stash before any of them had written it, so every process downloaded and extracted
+  its own copy and kept it; a process could also read the stash mid-write and match a
+  `CHECKSUMS.txt` row whose file was not linked in yet, failing with
+  `No archive exists with filename: <stash>/x.zip`. Measured with 15 concurrent consumers
+  of one archive: 2 of 15 succeeded, onto 2 inodes; now 15 of 15 succeed onto 1 inode. On
+  a 15-worker run, one 0.78 GB input had accumulated 86 paths across 36 inodes. The lock
+  is keyed on the input, so unrelated inputs never wait on each other, and it times out
+  (`reproducible.stashLockTimeout`, default one hour) rather than ever blocking a run.
+
+* `destinationPathShared` now links files that came out of an archive, instead of leaving
+  every destination with its own copy. The shared stash is scoped per archive by
+  `.sharedDirsFor()`, and `runChecksums()` reads back from that scoped directory, but
+  `appendChecksumsTable()` wrote its copy of the rows to the unscoped shared root -- where
+  the read side never looks. An archive-derived file was therefore never found in the
+  stash, so `preProcess()` re-downloaded it and then reached the "already exists at
+  \<stash\>" branch of `downloadRemote()`: an error under the default
+  `overwrite = FALSE`, and a private re-extraction that replaced the stash under
+  `overwrite = TRUE`. Either way the hardlink count never climbed past 2. Found on a run
+  with ~70 study areas sharing one stash, where hardlinking was saving 70% overall but
+  148 archive-derived files still accounted for 588 GB of duplicate copies -- e.g.
+  `CA_FAO_forest_2019.tif` present as 71 copies across 50 inodes.
+
+* `postProcessTo()` registers its `terraOptions(memfrac)` restore with
+  `add = TRUE`. Without it that `on.exit()` replaced any restore already registered
+  in the same call, so the other option it changes (`memmax`) could be left altered
+  process-wide. Only the order in which the two branches happen to run was keeping
+  that from biting.
+
+* the per-key file lock around "is it cached? -> compute -> store" is now taken for
+  both cache backends. It was inside `if (!useDBI())`, so with the DBI backend no
+  lock was taken and two concurrent workers reaching the same uncached key both
+  computed it. SQLite's own locking cannot prevent that: the function call happens
+  between two independent database operations and no transaction spans them, so WAL
+  and `busy_timeout` keep the database consistent without deduplicating the
+  computation. No deadlock is introduced, since this package holds no transactions,
+  so a database lock never outlives a single statement and every caller takes the
+  file lock first.
+
+* Google Drive auth cascade: a transient failure no longer calls `googledrive::drive_deauth()`.
+  That call is process-wide, so one network blip during reproducible's first Drive access
+  left the whole R session anonymous, and every later direct `googledrive::drive_ls()` by
+  another package (LandR's SCANFI folder listing, for one) failed with "Does not exist" on
+  a folder that exists. After a genuine 403/404 denial the deauthorisation still happens,
+  and the configured email identity is now put back once reproducible's own read is over.
+
+* `alsoExtract = "similar"` beside a plain file url no longer fetches archive-named
+  siblings (`rasterTest.zip` next to `rasterTest.tif`). A companion is a `.tfw`, `.prj`,
+  `.aux.xml`; an archive sharing the stem is different data, and once fetched it was
+  handed down the pipeline as an archive to extract from -- which is what has kept
+  LandR's R-CMD-check red since 2026-08-24 on machines without 7-Zip. Archive siblings
+  are still returned when the target itself is an archive.
+
+* Google Drive auth cascade: a transient failure while authenticating as the configured
+  identity or probing the file (token refresh against `oauth2.googleapis.com`, DNS, a
+  timeout, a 5xx) no longer demotes the request to anonymous access, which on a private
+  file ended in a misleading 404. Such failures are retried (`reproducible.gdriveAuthRetries`,
+  default 2, with backoff); a 403/404 denial is still final. The eventual
+  "Could not access the Google Drive resource" error now says which authenticated
+  attempts were made and why each failed.
+
+* `.listFilesInArchive()` no longer fails with "the condition has length > 1" on the
+  system-tool path. `.checkForSimilar()` passes several *guessed* candidate archives
+  (`<name>.rar`, `.tar`, `.zip`) when a download has no archive extension; the `.rar`
+  first element routed to the 7-Zip/unrar branch, which handed the whole vector to
+  `.testForArchiveExtract()`. Only reached when the `archive` package is not
+  installed, which is why it broke every LandR CI job (and `development` since
+  2026-08-29) while passing on developer machines. Candidates that are not on disk
+  now return `NULL` before any tool probe, and the probe sees the first candidate only.
+
+* `reproducible.destinationPathShared`: files extracted from an archive are now
+  stored under `<shared>/<archive stem>/` (with the archive and their own
+  `CHECKSUMS.txt`) instead of flat in the shared root. The flat layout keyed
+  extracted files by their archive-relative name alone, so two archives with the
+  same inner path -- every ClimateNA tile zip contains `Year_1991MSY/CMD_sm.asc` --
+  shared one file: `preProcess()` redirected into the shared root, found the name
+  in the root `CHECKSUMS.txt`, skipped extraction, and hardlinked the first
+  archive's file into every later request. An archive already sitting flat in a
+  pre-existing shared root is migrated into its scoped directory on first use, so
+  downloads are still reused; flat extracted files are left alone and no longer
+  consulted for archive contents. (#585)
+
+* `linkOrCopy()` no longer errors when `from` and `to` contain a self-referential
+  pair alongside real ones. A file already at its destination cannot be linked or
+  copied onto itself -- `file.copy()` raises
+  "file can not be copied both 'from' and 'to'" -- and the guard against this was
+  `!all(normPath(to) %in% normPath(from))`. That is set membership rather than
+  pairwise, and all-or-nothing, while the operation itself is element-wise: a call
+  mixing self-referential pairs with real ones fell straight through and errored,
+  taking the legitimate copies down with it. It could also skip real work, when a
+  `to` happened to equal some unrelated `from`. Self-reference is now decided per
+  element; those elements are reported and skipped, and the rest proceed.
+  Reached in practice through `prepInputs()`/`preProcess()` when some needed files
+  are already in `getOption("reproducible.inputPaths")` and others are not.
+
+* `unwrapSpatRaster()` restores a file-backed `SpatRaster` to the directory it was
+  produced in, rather than to `file.path(cachePath, basename(f))`. It had been
+  unlinking the original file *before* computing the destination, which made
+  `remapFilenames()`'s "is the original location still valid" test
+  (`is_absolute_path(x) && file.exists(x)`) fail on the very files just deleted.
+  For a raster with no resolvable anchor that test always failed, so the
+  destination fell back to the cache root with the `cacheId` dropped -- and two
+  cached calls whose rasters shared a basename silently overwrote one another
+  there, with one call returning the other's data. The unlink now clears only the
+  computed destination, after it is known.
+
+## Internal
+
+* Removed the internal `try2()`/`tryCatch2()` wrappers and the undocumented, non-exported
+  `reproducible.useTry` option that selected between their two branches. They date from a period of
+  debugging Rcpp/cache corruption; errors that were formerly trapped and inspected now propagate, so
+  failures surface at their origin. The removed `stopRcppError()` helper, which rephrased a digest
+  failure as "... is corrupt ... resolved by restarting the R session", is gone with it: a corrupt
+  object to be digested now raises the underlying error directly.
+
+* Added regression tests for the memoise stale-external-pointer recovery in
+  `dealWithCacheRecoveryErrors()`, which the above narrowed: the `Filenames()` trigger is no longer
+  reachable in normal operation, leaving the `try(output[1])` one. The tests pin the surviving
+  trigger, both error signatures it matches, and the no-op cases.
 # reproducible 3.2.1
 
 ## bug fixes

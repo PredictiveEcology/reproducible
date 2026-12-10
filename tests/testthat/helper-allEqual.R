@@ -8,6 +8,66 @@ skip_if_no_token <- function() {
   testthat::skip_if_not(googledrive::drive_has_token(), "No Drive token")
 }
 
+## Probe the GADM host with a short timeout. geodata::gadm() talks to geodata.ucdavis.edu; when
+## that endpoint is slow or unreachable (SSL hiccups, DNS, packet drops) its retry loop can stall
+## a test for minutes, and it then returns NULL, which sends code that wants a boundary down a
+## fallback the test is not about. Bail out cleanly instead.
+gadmReachable <- function() {
+  .requireNamespace("httr2") && tryCatch({
+    httr2::request("https://geodata.ucdavis.edu/") |>
+      httr2::req_method("HEAD") |>
+      httr2::req_timeout(5) |>
+      httr2::req_error(is_error = function(resp) FALSE) |>
+      httr2::req_perform()
+    TRUE
+  }, error = function(e) FALSE)
+}
+
+skip_if_gadm_unreachable <- function() {
+  testthat::skip_if_not(.requireNamespace("httr2"), "httr2 not available for probe")
+  testthat::skip_if_not(gadmReachable(), "geodata.ucdavis.edu unreachable")
+}
+
+## Authenticate to Google Drive from the credential the CI workflow staged
+## (PredictiveEcology/actions stage-gdrive-auth), or one you point at locally.
+## Each env var holds a PATH, and at most one is set:
+##   GDRIVE_OAUTH_TOKEN -- a saveRDS'd user OAuth token -> drive_auth(token = )
+##   GOOGLEDRIVE_AUTH   -- a service-account key (JSON)  -> drive_auth(path = )
+## A service account can read, and can upload to a Shared Drive, but cannot
+## upload into a folder in a person's My Drive (no storage quota): the upload
+## tests then fail, which is the intended signal.
+##
+## Returns NULL when a token is loaded or nothing is configured, else a string
+## saying why the configured credential did not work. Never errors: callers
+## decide whether that is a skip or a failure.
+.gdriveAuthFromEnv <- function() {
+  if (googledrive::drive_has_token()) return(NULL)
+  tokenFile <- Sys.getenv("GDRIVE_OAUTH_TOKEN")
+  saFile <- Sys.getenv("GOOGLEDRIVE_AUTH")
+  if (!nzchar(tokenFile) && !nzchar(saFile)) return(NULL)
+  why <- tryCatch({
+    if (nzchar(tokenFile)) {
+      tok <- readRDS(tokenFile)
+      ## Drop the token's own cache_path before using it. drive_auth() writes
+      ## the refreshed token back to that path, which is wherever the token was
+      ## MINTED (e.g. ~/.secret on a dev machine). On a CI runner that directory
+      ## does not exist, the write fails, and gargle surfaces it as "Can't get
+      ## Google credentials" -- indistinguishable from having no credential.
+      tok$cache_path <- NULL
+      googledrive::drive_auth(token = tok)
+    } else {
+      googledrive::drive_auth(path = saFile)
+    }
+    if (googledrive::drive_has_token()) NULL else "drive_auth() returned no token"
+  }, error = function(e) conditionMessage(e))
+  if (!is.null(why)) {
+    why <- paste0(if (nzchar(tokenFile)) "GDRIVE_OAUTH_TOKEN" else "GOOGLEDRIVE_AUTH",
+                  " was not usable: ", why)
+    message(why)
+  }
+  why
+}
+
 ## Run `expr` and convert transient upstream HTTP/network errors into a skip
 ## so flaky CDN behaviour (e.g. GitHub raw returning 5xx during a request)
 ## does not surface as a test FAIL. Non-transient errors propagate unchanged.
@@ -24,6 +84,10 @@ skip_if_no_token <- function() {
   #   surfaces a transient connection failure with these messages, which the
   #   curl-style phrases above don't cover.
   "Failed to perform HTTP request", "cannot open the connection",
+  # HTTP 618 is GitHub's answer ("jwt:expired") when a release-asset download follows its signed
+  #   objects.githubusercontent.com redirect after that link has expired. The redirect is made
+  #   inside one request, so it is GitHub's, not a retry of ours reusing an old URL.
+  "HTTP 618",
   sep = "|"
 )
 
@@ -182,41 +246,7 @@ testInit <- function(libraries = character(), ask = FALSE, verbose, tmpFileExt =
     if (isTRUE(skip_gauth))
       skip("SKIP_GAUTH=true; skipping Google Drive tests")
     if (isNamespaceLoaded("googledrive"))
-      if ((!googledrive::drive_has_token())) {
-        ## Only a real user OAuth token is supported. A service account has no
-        ## Drive quota on user-owned folders: it authenticates fine but cannot
-        ## complete an upload round-trip, so the Drive tests start and then stop
-        ## part-way. Nothing fails loudly -- covr does not fail on test errors
-        ## and prints no skip summary -- so those code paths just silently show
-        ## 0 coverage (CacheGeo() sat at 0/176 lines this way).
-        ##
-        ## GDRIVE_OAUTH_TOKEN is a path to a serialized token, staged by the
-        ## reusable workflow from the org-level GOOGLEDRIVE_AUTH secret (see
-        ## PredictiveEcology/actions); locally, point it at your own saveRDS'd
-        ## token. Service accounts are not supported -- see above -- so when
-        ## this is unset the Drive tests skip via skip_if_no_token().
-        oauthTokenFile <- Sys.getenv("GDRIVE_OAUTH_TOKEN")
-        if (nzchar(oauthTokenFile) && file.exists(oauthTokenFile)) {
-          tok <- tryCatch(readRDS(oauthTokenFile), error = function(e) {
-            message("GDRIVE_OAUTH_TOKEN could not be read: ", conditionMessage(e))
-            NULL
-          })
-          if (!is.null(tok)) {
-            ## Drop the token's own cache_path before using it. drive_auth()
-            ## writes the refreshed token back to that path, which is wherever
-            ## the token was MINTED (e.g. ~/.secret on a dev machine). On a CI
-            ## runner that directory does not exist, the write fails, and gargle
-            ## surfaces it as the maximally unhelpful "Can't get Google
-            ## credentials" -- indistinguishable from having no credential at
-            ## all. A runner should not be persisting a credential to disk
-            ## anyway, so this is the right behaviour regardless.
-            tok$cache_path <- NULL
-            tryCatch(googledrive::drive_auth(token = tok),
-                     error = function(e)
-                       message("GDRIVE_OAUTH_TOKEN was not usable: ", conditionMessage(e)))
-          }
-        }
-      }
+      .gdriveAuthFromEnv()
 
     skip_if_no_token()
   }
@@ -605,10 +635,21 @@ expect_match_noSlashN <- function(object, regexp, ...) {
 
 }
 
+## CacheGeo keeps every ledger it reads in .cacheGeoSession for the rest of the process, and covr's
+## traces reach it: covr saves one from every forked child and at exit. An xgboost model left there
+## hangs the forked child (xgboost serializes it with OpenMP threads the child does not have) and
+## fails at exit (xgboost has already freed it), so a test that puts one in a ledger takes the
+## ledgers it read back out when it ends.
+local_cacheGeoReads <- function(envir = parent.frame()) {
+  reads <- .cacheGeoSession$reads
+  before <- ls(reads)
+  withr::defer(rm(list = setdiff(ls(reads), before), envir = reads), envir = envir)
+}
+
 ## Drive layout for the test suite:
 ##
 ##   testsForPkgs/                        <- stable parent, NEVER deleted
-##     run-<GHA run>-<job>-<rnd>/         <- one per test SESSION, removed on teardown
+##     run-<GHA run>-<job>-<rnd>/         <- one per test SESSION, removed by setup.R's teardown
 ##       <per-test working folders>
 ##
 ## The suite originally used "testsForPkgs" itself as the working root and
@@ -623,7 +664,8 @@ expect_match_noSlashN <- function(object, regexp, ...) {
 ## does not accumulate one folder per run. Their names carry the GHA run and job
 ## when available, so anything left behind by a cancelled run (which cannot run
 ## its own teardown) is traceable; the random suffix keeps concurrent local runs
-## apart too.
+## apart too. Such leftovers are trashed by .sweepOldCloudTestRuns() in a later
+## session.
 
 ## The stable parent. Fetched if it exists, created once if not, and never
 ## removed -- deleting it is precisely the bug described above.
@@ -643,10 +685,31 @@ expect_match_noSlashN <- function(object, regexp, ...) {
       } else {
         retry(quote(googledrive::drive_mkdir(name = "testsForPkgs")))
       }
+      .sweepOldCloudTestRuns(dir)
     }
     dir
   }
 })
+
+## Trash session folders that an earlier session left behind: a cancelled or
+## timed-out run never reaches its teardown. Only folders this account owns (in
+## a personal My Drive only the owner may trash), named run-*, and older than
+## `olderThanDays` so no running session loses its folder. At most `max` per
+## call, so a backlog drains over a few sessions without slowing any one of them.
+## Trashed, not deleted, so a mistake can be undone for 30 days. Never errors.
+.sweepOldCloudTestRuns <- function(parent, olderThanDays = 3, max = 50) {
+  cutoff <- format(Sys.time() - olderThanDays * 86400, "%Y-%m-%dT%H:%M:%S", tz = "UTC")
+  old <- tryCatch(googledrive::drive_ls(
+    googledrive::as_id(parent$id),
+    q = c("name contains 'run-'", "'me' in owners", sprintf("createdTime < '%s'", cutoff)),
+    n_max = max
+  ), error = function(e) NULL)
+  if (!NROW(old)) return(invisible(0L))
+  old <- old[startsWith(old$name, "run-"), ]
+  for (i in seq_len(NROW(old)))
+    try(googledrive::with_drive_quiet(googledrive::drive_trash(old[i, ])), silent = TRUE)
+  invisible(NROW(old))
+}
 
 .cloudTestRootName <- local({
   nm <- NULL
@@ -660,16 +723,22 @@ expect_match_noSlashN <- function(object, regexp, ...) {
   }
 })
 
-## This session's working folder, inside the stable parent.
+## This session's working folder, inside the stable parent. Removed once, when
+## the session ends, by the teardown in setup.R. It used to be removed after
+## every test that called googleSetupForUseCloud(), so the next test created
+## another with the same name -- and the last one, made by a test that never
+## removed it, was left behind on every run.
 ##
-## Self-healing on purpose: googleSetupForUseCloud() removes it in its teardown,
-## so a later test_that() in the same session finds it gone. Without the
-## existence check, drive_mkdir(path = <deleted folder>) fails, retries five
-## times and reports "Failed after 5 attempts". (The old fixed-name code got
-## this right by accident, re-creating "testsForPkgs" whenever it was missing.)
+## `peek = TRUE` returns the folder if this session made one, else NULL, and
+## creates nothing: that is what the teardown needs.
+##
+## Self-healing: if the folder has gone (removed by hand, or by a test),
+## drive_mkdir(path = <deleted folder>) would fail five times and report "Failed
+## after 5 attempts", so it is re-created instead.
 .cloudTestRoot <- local({
   dir <- NULL
-  function() {
+  function(peek = FALSE) {
+    if (isTRUE(peek)) return(dir)
     stillThere <- !is.null(dir) && isTRUE(tryCatch({
       googledrive::drive_get(id = dir$id); TRUE
     }, error = function(e) FALSE))
@@ -682,12 +751,10 @@ expect_match_noSlashN <- function(object, regexp, ...) {
 })
 
 googleSetupForUseCloud <- function(cloudFolderID, tmpdir, tmpCache) {
-  testsForPkgsDir <- .cloudTestRoot()
   on.exit2({
-    ## Teardown is best-effort: removing this session's own root takes its
-    ## subfolders with it, and a 404 here means something already went. Never
-    ## fail a test on cleanup.
-    try(googledrive::drive_rm(testsForPkgsDir), silent = TRUE)
+    ## Teardown is best-effort: a 404 here means something already went. Never
+    ## fail a test on cleanup. The session folder itself is removed once, at the
+    ## end of the session (setup.R), not here.
     try(googledrive::drive_rm(cloudFolderID), silent = TRUE)
     try(googledrive::drive_rm(cloudFolderFromCacheRepo(tmpdir)), silent = TRUE)
     try(googledrive::drive_rm(cloudFolderFromCacheRepo(tmpCache)), silent = TRUE)

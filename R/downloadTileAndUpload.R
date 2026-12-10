@@ -335,7 +335,7 @@ tile_raster_write_auto <- function(raster_path, out_dir, tileGrid, all_tile_name
         wrArgs <- list(tile, spec$path, overwrite = FALSE,
                        gdal = c("COMPRESS=LZW", "TILED=YES", "NUM_THREADS=1"))
         if (!is.null(datatype)) wrArgs$datatype <- datatype
-        do.call(terra::writeRaster, wrArgs)
+        do.call(saveViaTemp, wrArgs)
         return(paste("Saved:", spec$path))
       # }
     } else {
@@ -383,12 +383,12 @@ upload_tiles_to_drive_url_parallel <- function(local_dir, drive_folder_url, this
 
   # Create subfolder named after original raster filename
   subfolder_name <- basename(tools::file_path_sans_ext(thisFilename))
-  subfolder <- googledrive::with_drive_quiet(
-    googledrive::drive_find(q = paste0("name = '", subfolder_name, "' and '", parent_id, "' in parents")))
+  subfolder <- .gdriveRetry(googledrive::with_drive_quiet(
+    googledrive::drive_find(q = paste0("name = '", subfolder_name, "' and '", parent_id, "' in parents"))))
 
   if (nrow(subfolder) == 0) {
-    subfolder <- googledrive::with_drive_quiet(googledrive::drive_mkdir(subfolder_name,
-                                                                        path = googledrive::as_id(parent_id)))
+    subfolder <- .gdriveRetry(googledrive::with_drive_quiet(googledrive::drive_mkdir(subfolder_name,
+                                                                        path = googledrive::as_id(parent_id))))
     messagePreProcess("Created subfolder: ", .messageFunctionFn(subfolder_name), verbose = verbose)
   } else {
     messagePreProcess("Found existing subfolder: ", .messageFunctionFn(subfolder_name), verbose = verbose)
@@ -398,14 +398,14 @@ upload_tiles_to_drive_url_parallel <- function(local_dir, drive_folder_url, this
   tif_files <- dir(local_dir, pattern = "\\.tif$", full.names = TRUE)
 
   # Get existing files in Drive subfolder
-  existingAll <- googledrive::with_drive_quiet(googledrive::drive_ls(subfolder$id))
+  existingAll <- .gdriveRetry(googledrive::with_drive_quiet(googledrive::drive_ls(subfolder$id)))
   existing_names <- existingAll$name
 
   # Upload helper
   upload_one <- function(file_path) {
     file_name <- basename(file_path)
     if (!(file_name %in% existing_names)) {
-      googledrive::drive_upload(file_path, path = googledrive::as_id(subfolder$id))
+      .gdriveRetry(googledrive::drive_upload(file_path, path = googledrive::as_id(subfolder$id)))
       return(paste("Uploaded:", file_name))
     } else {
       return(paste("Skipped (already exists):", file_name))
@@ -616,17 +616,17 @@ makePaddedNamesForTiles <- function(tileIds) {
 
 lsExistingTilesOnGoogleDrive <- function(urlTiles, targetFile) {
   urlTilesID <- googledrive::as_id(extract_drive_id(urlTiles))
-  tile_folder_onGoogleDrive <- googledrive::drive_get(urlTilesID)
+  tile_folder_onGoogleDrive <- .gdriveRetry(googledrive::drive_get(urlTilesID))
   # targetFile <- "alnu_rub.tif"
 
   # List all files in the folder
-  existing_tiles <- googledrive::with_drive_quiet(googledrive::drive_ls(tile_folder_onGoogleDrive))
+  existing_tiles <- .gdriveRetry(googledrive::with_drive_quiet(googledrive::drive_ls(tile_folder_onGoogleDrive)))
   whFolders <- sapply(seq(NROW(existing_tiles)), function(x)
     isGoogleDriveDirectoryFromTibble(existing_tiles[x,]))
   hasSubfolder <- grep(filePathSansExt(targetFile), existing_tiles$name[whFolders])
   if (length(hasSubfolder)) {
     tile_subfolder <- existing_tiles[hasSubfolder, ]$id
-    existing_tiles <- googledrive::with_drive_quiet(googledrive::drive_ls(tile_subfolder))
+    existing_tiles <- .gdriveRetry(googledrive::with_drive_quiet(googledrive::drive_ls(tile_subfolder)))
   } else {
     existing_tiles <- NULL
   }
@@ -958,33 +958,141 @@ numCoresToUse <- function(min = 2, max = NULL) {
   if (!file.exists(remoteHashFile)) return(NULL)
   txt <- try(readLines(remoteHashFile, warn = FALSE), silent = TRUE)
   if (is(txt, "try-error") || !length(txt)) return(NULL)
-  line <- txt[[1L]]
-  if (grepl(":", line, fixed = TRUE)) {
+  txt <- txt[nzchar(txt)]
+  if (!length(txt)) return(NULL)
+
+  splitLine <- function(line) {
+    if (!grepl(":", line, fixed = TRUE)) return(NULL)
     parts <- strsplit(line, ":", fixed = TRUE)[[1L]]
-    if (length(parts) >= 2L)
-      return(list(algorithm = parts[[1L]],
-                  hash      = paste(parts[-1L], collapse = ":")))
+    if (length(parts) < 2L) return(NULL)
+    list(key = parts[[1L]], value = paste(parts[-1L], collapse = ":"))
   }
+
+  entries <- Filter(Negate(is.null), lapply(txt, splitLine))
+  keys <- vapply(entries, `[[`, character(1), "key")
+
+  etag <- NULL
+  whEtag <- which(keys == "etag")
+  if (length(whEtag)) etag <- entries[[whEtag[[1L]]]]$value
+
+  url <- NULL
+  whUrl <- which(keys == "url")
+  if (length(whUrl)) url <- entries[[whUrl[[1L]]]]$value
+
+  # size in bytes of the file the sidecar was written for; absent in older sidecars
+  size <- NULL
+  whSize <- which(keys == "size")
+  if (length(whSize)) size <- suppressWarnings(as.numeric(entries[[whSize[[1L]]]]$value))
+
+  # the digest line is any keyed line that is not the etag, url or size
+  whDigest <- which(!keys %in% c("etag", "url", "size"))
+  if (length(whDigest)) {
+    e <- entries[[whDigest[[1L]]]]
+    out <- list(algorithm = e$key, hash = e$value, etag = etag, url = url)
+    out$size <- size # only when recorded
+    return(out)
+  }
+  if (!is.null(etag)) {
+    # ETag only: keep algorithm/hash populated so callers that predate the
+    # `etag` field continue to behave as they did.
+    out <- list(algorithm = "etag", hash = etag, etag = etag, url = url)
+    out$size <- size
+    return(out)
+  }
+
   # Legacy single-hash sidecar: infer algorithm from hash length.
-  list(algorithm = .classifyRemoteHashAlgo(line), hash = line)
+  line <- txt[[1L]]
+  out <- list(algorithm = .classifyRemoteHashAlgo(line), hash = line, etag = NULL, url = url)
+  out$size <- size
+  out
 }
 
-makeRemoteHashFile <- function(url, destinationPath, targetFile, remoteHash,
-                               algorithm = NULL, write = FALSE) {
-  url_no_protocol <- sub("^https?://", "", url)
-  # Replace all slashes with underscores
-  urlWithUnderscores <- gsub("/", "_", file.path(basename(targetFile), dirname(url_no_protocol)))
+# Path of the sidecar for (url, targetFile).
+#
+# The URL is reduced to a short digest rather than flattened into the filename.
+# The old scheme dropped the protocol and turned every "/" into "_", so
+# `example.com/my_data/sub_dir` and `example.com/my/data/sub/dir` produced the
+# SAME filename -- two different URLs sharing one sidecar. Digesting the whole
+# URL (scheme included) is collision-free in practice, and the URL itself is
+# now recorded inside the file, so the name no longer has to be reversible.
+.remoteHashFilePath <- function(url, destinationPath, targetFile) {
+  url <- as.character(url)
+  # Readable part: the URL minus its scheme, with anything filesystem-unfriendly
+  # collapsed to "_", and truncated so long URLs cannot blow the 255-byte
+  # filename limit. This is for a human reading a directory listing.
+  readable <- sub("^[a-zA-Z][a-zA-Z0-9+.-]*://", "", url)
+  readable <- gsub("[^A-Za-z0-9._-]+", "_", readable)
+  readable <- gsub("_+", "_", readable)
+  readable <- sub("_$", "", substr(readable, 1L, 80L))
+  # Uniqueness comes from the digest of the WHOLE url, so truncation, sanitising
+  # and the dropped scheme cannot make two different URLs collide -- which is
+  # exactly what the previous flattened-only scheme did.
+  key <- substr(digest::digest(url, algo = "xxhash64"), 1L, 8L)
   # Hide the sidecar with a leading "." so it doesn't show up in dir() listings
   # (e.g. test patterns like `dir(tmpdir, pattern = "Shapefile")` would otherwise
   # match `Shapefile1.zip_drive.google.com_..._.hash` and inflate file counts).
-  remoteHashFile <- file.path(destinationPath, paste0(".", urlWithUnderscores, ".hash"))
+  file.path(destinationPath,
+            paste0(".", basename(targetFile), "_", readable, "_", key, ".hash"))
+}
+
+# The pre-digest naming scheme. Retained for READING only, so sidecars written
+# by earlier versions are still found and existing caches are not invalidated.
+.legacyRemoteHashFilePath <- function(url, destinationPath, targetFile) {
+  url_no_protocol <- sub("^https?://", "", url)
+  urlWithUnderscores <- gsub("/", "_", file.path(basename(targetFile), dirname(url_no_protocol)))
+  file.path(destinationPath, paste0(".", urlWithUnderscores, ".hash"))
+}
+
+# Resolve which sidecar to read: the current name if present, else a legacy one.
+# Returns the current path when neither exists, so callers can write to it.
+.findRemoteHashFile <- function(url, destinationPath, targetFile) {
+  cur <- .remoteHashFilePath(url, destinationPath, targetFile)
+  if (file.exists(cur)) return(cur)
+  leg <- .legacyRemoteHashFilePath(url, destinationPath, targetFile)
+  if (file.exists(leg)) return(leg)
+  cur
+}
+
+makeRemoteHashFile <- function(url, destinationPath, targetFile, remoteHash,
+                               algorithm = NULL, write = FALSE, etag = NULL, size = NULL) {
+  remoteHashFile <- .findRemoteHashFile(url, destinationPath, targetFile)
   if (isTRUE(write) && !file.exists(remoteHashFile)) {
-    if (is.null(algorithm) || is.na(algorithm) || !nzchar(algorithm)) {
+    # By default, the size of the file the sidecar is written beside: every writer has just
+    # verified that file against the remote.
+    besideFile <- file.path(destinationPath, basename(targetFile))
+    if (is.null(size) && file.exists(besideFile) && !dir.exists(besideFile))
+      size <- file.size(besideFile)
+    # A digest and an ETag answer different questions, so record both when the
+    # remote offers both:
+    #   digest -- pins the bytes; can be recomputed locally to confirm that a
+    #             download was not corrupted, and compared to what the server
+    #             advertises later.
+    #   ETag   -- the server's own "you already have this" token; the only
+    #             thing that works when the digest is opaque, via If-None-Match.
+    lines <- character()
+    if (!is.null(algorithm) && !is.na(algorithm) && nzchar(algorithm) &&
+        !identical(algorithm, "etag")) {
+      lines <- c(lines, paste0(algorithm, ":", remoteHash))
+    } else if (is.null(algorithm) || is.na(algorithm) || !nzchar(algorithm)) {
       # Legacy callers: write hash-only line.
-      writeLines(remoteHash, remoteHashFile)
-    } else {
-      writeLines(paste0(algorithm, ":", remoteHash), remoteHashFile)
+      lines <- c(lines, remoteHash)
     }
+    if (!is.null(etag) && !is.na(etag) && nzchar(etag)) {
+      lines <- c(lines, paste0("etag:", etag))
+    } else if (identical(algorithm, "etag")) {
+      lines <- c(lines, paste0("etag:", remoteHash))
+    }
+    # Record the URL so the sidecar is self-describing: the filename is a
+    # digest and cannot be inverted, and a durable record of "this file came
+    # from this URL" is what makes revalidateRemotes() possible.
+    if (length(lines) && !is.null(url) && isTRUE(nzchar(url)))
+      lines <- c(lines, paste0("url:", url))
+    # The size the file had when the sidecar vouched for it; a file of another size is not the
+    # one the sidecar describes. After the digest line, which older readers take as the first
+    # keyed line that is not etag or url.
+    if (length(lines) && length(size) == 1L && isTRUE(size >= 0))
+      lines <- c(lines, paste0("size:", format(size, scientific = FALSE)))
+    if (length(lines)) saveViaTemp(lines, remoteHashFile, writer = writeLines)
   }
   return(remoteHashFile)
 }
@@ -1031,9 +1139,9 @@ getRemoteMetadata <- function(targetFile, isGDurl, url) {
   if (missing(isGDurl))
     isGDurl <- isGoogleDriveURL(url) || isGoogleID(url)
   if (isGDurl) {
-    # Cache indefinitely — same rationale as assessGoogle().
-    file <- googledrive::drive_get(url) |>
-      Cache(verbose = FALSE)
+    # Drive is asked on every call (the md5Checksum tells a changed remote file); the answer is
+    # kept in the cache so this still works with no internet. See .gdriveMetadata().
+    file <- .gdriveMetadata(url)
     fileSize <- file$drive_resource[[1]]$size
     remoteHash <- file$drive_resource[[1]]$md5Checksum
     if (missing(targetFile)) {
@@ -1042,24 +1150,96 @@ getRemoteMetadata <- function(targetFile, isGDurl, url) {
     timestampOnline <- file$drive_resource[[1]]$modifiedTime
   }
 
-  if (missing(targetFile)) {
-    response <- httr2::request(url) |> httr2::req_method("HEAD") |> httr2::req_perform()
-    remoteHash <- httr2::resp_headers(response)[["etag"]] |>
+  if (!isGDurl) {
+    # Always ask the remote, even when `targetFile` was supplied. The ETag and
+    # size are wanted for the sidecar regardless of whether the caller needed
+    # help naming the file -- and previously, supplying `targetFile` skipped
+    # this block entirely, leaving `remoteHash` undefined and erroring below.
+    # The server is asked every time it can be reached (the ETag tells a changed remote file); the
+    # headers are kept so this still works with no internet. See .remoteMetadata().
+    head <- .remoteMetadata(function() .httpHeadMetadata(url), .httpHeadMetadataSaved, url,
+                            identity = .httpHeadMetadataIdentity, what = "The server", label = url)
+    etagRaw <- head$etag
+    remoteHash <- etagRaw |>
       gsub(pattern = "^\"|\"", replacement = "")
 
-    content_disposition <- httr2::resp_header(response, "content-disposition")
-    fileSize <- httr2::resp_header(response, "content-length") |> as.numeric()
-    timestampOnline <- httr2::resp_header(response, "Date")
-    if (isTRUE(!(is.na(content_disposition)))) {
-      targetFile <- sub('.*filename="([^"]+)".*', '\\1', content_disposition)
-    } else {
-      # Fallback: extract from URL
-      targetFile <- basename(url)
+    content_disposition <- head$contentDisposition
+    fileSize <- head$contentLength |> as.numeric()
+    timestampOnline <- head$date
+    if (missing(targetFile)) {
+      if (isTRUE(!(is.na(content_disposition)))) {
+        targetFile <- sub('.*filename="([^"]+)".*', '\\1', content_disposition)
+      } else {
+        # Fallback: extract from URL
+        targetFile <- basename(url)
+      }
     }
   }
   remoteAlgorithm <- .classifyRemoteHashAlgo(remoteHash, isGDurl = isGDurl)
+  if (!exists("etagRaw", inherits = FALSE)) etagRaw <- NULL
   list(targetFile = targetFile, fileSize = fileSize, remoteHash = remoteHash,
-       remoteAlgorithm = remoteAlgorithm, timestampOnline = timestampOnline)
+       remoteAlgorithm = remoteAlgorithm, timestampOnline = timestampOnline,
+       etag = etagRaw)
+}
+
+# HEAD a non-Drive URL and return the headers getRemoteMetadata() uses, as plain values (the
+# answer is saved by .remoteMetadata(), so not the httr2 response). A header the server did not
+# send is NULL.
+.httpHeadMetadata <- function(url) {
+  response <- httr2::request(url) |> httr2::req_method("HEAD") |> httr2::req_perform()
+  list(etag = httr2::resp_headers(response)[["etag"]],
+       contentLength = httr2::resp_header(response, "content-length"),
+       date = httr2::resp_header(response, "Date"),
+       contentDisposition = httr2::resp_header(response, "content-disposition"))
+}
+
+## What identifies the content behind a HEAD answer: the ETag, size and file name. Not `date`, the
+## time of the request, which differs on every call.
+.httpHeadMetadataIdentity <- function(answer) answer[c("etag", "contentLength", "contentDisposition")]
+
+## The store behind the HEAD lookup, keyed on the URL; see .gdriveMetadataSaved() for the Drive one
+## and .remoteMetadata() for how both are used. Its name, formals and body are part of the cache key.
+.httpHeadMetadataSaved <- function(url, answer = NULL) {
+  if (is.null(answer)) stop("No answer from the server has been saved for ", url)
+  answer
+}
+
+# Conditional revalidation of a remote file using its ETag.
+#
+# An ETag is an opaque cache validator, not a content hash -- servers are free
+# to generate it however they like (a git blob SHA, an S3 checksum, an edge
+# server's own token). It cannot be recomputed locally, but it CAN be handed
+# back via `If-None-Match`: a 304 means the representation is unchanged, a 200
+# means it is not.
+#
+# `etag` must be the raw header value, including its quotes and any `W/` weak
+# prefix, and the request must be made the same way the ETag was obtained
+# (httr2 negotiates gzip by default, and a server may serve a different ETag
+# for the compressed representation).
+#
+# Returns list(unchanged = TRUE/FALSE/NA, etag = <current etag or NULL>).
+# `unchanged = NA` means the remote could not be reached, so the caller should
+# fall back to whatever it would have done offline rather than re-download.
+.remoteEtagRevalidate <- function(url, etag) {
+  if (!requireNamespace("httr2", quietly = TRUE) ||
+      is.null(etag) || !nzchar(etag))
+    return(list(unchanged = NA, etag = NULL))
+
+  tryCatch({
+    resp <- httr2::request(url) |>
+      httr2::req_method("HEAD") |>
+      httr2::req_headers(`If-None-Match` = etag) |>
+      httr2::req_error(is_error = function(resp) FALSE) |>
+      httr2::req_perform()
+    status <- httr2::resp_status(resp)
+    if (identical(status, 304L)) {
+      list(unchanged = TRUE, etag = etag)
+    } else if (status >= 200L && status < 300L) {
+      list(unchanged = FALSE, etag = httr2::resp_header(resp, "etag"))
+    } else {
+      list(unchanged = NA, etag = NULL)
+    }
+  }, error = function(e) list(unchanged = NA, etag = NULL))
 }
 
 sprcMosaicRast <- function(url, tile_rasters, to_inTileGrid, targetFilePostProcessedFullPath,
@@ -1137,9 +1317,9 @@ purgeLocalTiles <- function(tilesFolderFullPath, verbose) {
 
 purgeGoogleTiles <- function(urlTiles, targetFile, verbose) {
   messagePreProcess("purging GoogleDrive tiles...", verbose = verbose)
-  folderID <- googledrive::drive_ls(googledrive::as_id(extract_drive_id(urlTiles)),
-                                    pattern = filePathSansExt(targetFile))
-  googledrive::drive_rm(folderID)
+  folderID <- .gdriveRetry(googledrive::drive_ls(googledrive::as_id(extract_drive_id(urlTiles)),
+                                                 pattern = filePathSansExt(targetFile)))
+  .gdriveRetry(googledrive::drive_rm(folderID))
   existing_tiles <- NULL
   existing_tiles
 }

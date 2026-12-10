@@ -42,8 +42,12 @@ persist across sessions. Set this early (e.g. in your project setup
 script) to use a persistent cache.
 }
 \item{\code{cacheSaveFormat}}{
-Default: \code{"rds"}. What save format to use; currently, \code{"qs"} (which will use
-\code{qs2} package as of \code{reproducible} version ">= 2.1.3"), \code{"qs2"}, or \code{"rds"}.
+Default: \code{NULL}, meaning the user has not chosen a format. New cache entries
+are still saved as \code{"rds"}, but an existing entry is read in whatever format
+it is already stored in on disk, and is never converted. Set explicitly to
+\code{"qs"} (which will use the \code{qs2} package as of \code{reproducible} version
+">= 2.1.3"), \code{"qs2"}, or \code{"rds"} to force new entries to that format and to
+convert an existing entry to it the next time it is read.
 }
 \item{\code{cacheSpeed}}{
 Default \code{"slow"}. One of \code{"slow"} or \code{"fast"} (1 or 2).
@@ -61,12 +65,28 @@ sidecar is trusted and the remote check is skipped — typically saving
 remote round-trip on every call (the pre-3.0.0.9050 behaviour); use
 this if the upstream file may change and you need to detect that.
 Removing the \verb{<file>_*.hash} sidecar also forces a re-check.
+
+\if{html}{\out{<div class="sourceCode">}}\preformatted{This governs both kinds of sidecar. A sidecar recording a content hash
+(an ETag that is an md5/sha1/sha256) is re-checked by comparing that hash
+to what the server now advertises. A sidecar recording an *opaque* ETag
+— one the server generates however it likes, as
+`raw.githubusercontent.com` does — is re-checked with a conditional
+`If-None-Match` request, which costs one HTTP round-trip and no body
+transfer. If the remote cannot be reached, the local file is used rather
+than re-downloaded, so re-checking stays safe offline.
+
+Note that a re-check reports what the *server's edge* currently serves.
+A CDN may answer `304 Not Modified` for a file that has already changed
+upstream until its own cache expires (5 minutes, for GitHub raw).
+}\if{html}{\out{</div>}}
+
 }
 \item{\code{conn}}{
 Default: \code{NULL}. Sets a specific connection to a database, e.g.,
 \code{dbConnect(drv = RSQLite::SQLite())} or \verb{dbConnect(drv = RPostgres::Postgres()}.
 For remote database servers, setting one connection may be far faster than using
 \code{drv} which must make a new connection every time.
+If set, \code{Cache()} uses the DBI backend, whatever \code{useDBI} is (see \code{useDBI}).
 }
 \item{\code{destinationPath}}{
 Default: \code{NULL}. Used in \code{\link[=prepInputs]{prepInputs()}} and \code{\link[=preProcess]{preProcess()}}.
@@ -80,12 +100,35 @@ nothing, so \code{preProcess()} instead streams the body and reports progress
 via \code{\link[=messagePreProcess]{messagePreProcess()}} (which the calling app can timestamp). In a
 dynamic terminal the native in-place bar is used and this has no effect.
 }
+\item{\code{download.resumeTries}}{
+Default: \code{5L}. When a single-stream download ends before the server's
+\code{Content-Length} (the connection dropped part-way through the body) and the
+server advertises \verb{Accept-Ranges: bytes}, \code{\link[=dlGeneric]{dlGeneric()}} asks for the rest
+with \verb{Range: bytes=<bytes received>-}, one connection at a time, and appends
+it to the partial file. This is the maximum number of such requests per
+download. A server that answers \code{200} instead of \verb{206 Partial Content} is
+not appended to; the download then fails as before. \code{0} turns resuming off.
+}
 \item{\code{drv}}{
-Default: \code{RSQLite::SQLite()}. Sets the default driver for the backend database system.
-Only tested with \code{RSQLite::SQLite()} and \code{RPostgres::Postgres()}.
+Default: \code{NULL}, i.e., \code{RSQLite::SQLite()} when \code{useDBI} is \code{TRUE}. Sets the driver for the
+backend database system. Only tested with \code{RSQLite::SQLite()} and \code{RPostgres::Postgres()}.
+If set, \code{Cache()} uses the DBI backend, whatever \code{useDBI} is (see \code{useDBI}).
 }
 \item{dryRun}{
-Default: \code{FALSE}.
+Default: \code{FALSE}. Digest the arguments and report on the closest previous
+call, but neither evaluate nor save. Returns that digest invisibly; pass
+it to \code{\link[=whyNoCacheHit]{whyNoCacheHit()}} to be told which element differs.
+}
+\item{\code{stopOnCacheMiss}}{
+Default: \code{FALSE}. The sticky form of \code{\link[=whyNoCacheHitOnce]{whyNoCacheHitOnce()}}, which is
+usually what you want: that arms the same check for one miss and is spent
+by it, so there is nothing to remember to switch off. Set this option only
+to keep the check on for a whole session (CI, say). When \code{TRUE}, the first
+call that fails to reuse the cache \emph{and} has an earlier call of the same
+function to compare against stops the run, after printing the
+element-by-element difference (\code{\link[=whyNoCacheHit]{whyNoCacheHit()}}). A miss with nothing to
+compare against is new work, not a slip, and never fires. A number \code{k}
+fires only when the closest earlier call differs in at most \code{k} elements.
 }
 \item{\code{fileBackedAnchors}}{
 Default: \code{NULL}. A named list of "anchor" directories (e.g. the result of
@@ -122,6 +165,14 @@ compatibility and will be removed in a future release.
 \item{\code{gdalwarpThreads}}{
 \strong{Deprecated — do not use} (see \code{gdalwarp} above). Default: \code{2}.
 Previously set \verb{-wo NUM_THREADS=} for \code{gdalProject}.
+}
+\item{\code{gdriveAuthRetries}}{
+Default: \code{6}. How many times a call to Google Drive is run again after a brief
+failure: a timeout, a network or DNS error, a server (HTTP 5xx) error, or a failed
+token refresh. The wait before each retry is 2 seconds times the attempt number
+(about 42 seconds in all). A refused request (HTTP 403 or 404) and any other error are
+not retried. \code{0} turns retrying off. It also sets how often \code{\link[=prepInputs]{prepInputs()}} retries a
+configured Google identity before falling back to anonymous access.
 }
 \item{\code{gdriveNoAuth}}{
 Default: \code{FALSE}. Used in \code{\link[=prepInputs]{prepInputs()}} and \code{\link[=preProcess]{preProcess()}}.
@@ -174,13 +225,12 @@ Retained for backwards compatibility.
 }
 \item{\code{leaveOnDisk}}{
 Default: \code{TRUE}. Used in \code{\link[=postProcess]{postProcess()}}.
-When there is a \code{SpatRaster} object, should \code{postProcess} force any file-backed object,
-to use the file-based, memory-safe tools within \code{terra} (by temporarily setting
-\code{terraOption(memfrac = 0)}. Alternatively, if this is set to \code{FALSE},
-then \code{postProcess} will let \code{terra} decide on its own based on its internal
-cues (largely based on \code{memfrac}, \code{maxmem} \code{terraOptions}). This will be ignored,
-however, if the user has set the \code{terraOptions} away from its default of \code{0.5}. The default
-increases predictability of whether the returned object is on disk or in memory.
+When there is a \code{SpatRaster} object, should \code{postProcess} write its results to
+disk, by temporarily setting \code{terraOptions(todisk = TRUE)}? This keeps large
+rasters out of memory, at little cost in speed. If \code{FALSE}, \code{terra} decides on
+its own (largely based on its \code{memfrac} and \code{memmax} options).
+Separately, \code{postProcess} always raises a \code{memfrac} below 0.1 to 0.1 for the call, with
+a warning, because lower values make \code{terra} very slow.
 }
 \item{\code{terraMemmax}}{
 Default: \code{2} (gigabytes). Used in \code{\link[=postProcessTo]{postProcessTo()}}.
@@ -216,8 +266,9 @@ be time consuming, so setting this to \code{FALSE} will make caching up to 10\%
 faster, depending on the objects.
 }
 \item{\code{overwrite}}{
-Default: \code{FALSE}. Used in \code{\link[=prepInputs]{prepInputs()}}, \code{\link[=preProcess]{preProcess()}},
-\code{\link[=downloadFile]{downloadFile()}}, and \code{\link[=postProcess]{postProcess()}}.
+Default: \code{FALSE}. Used in \code{\link[=prepInputs]{prepInputs()}} and \code{\link[=postProcess]{postProcess()}} for the \code{writeTo} file.
+It does not trigger re-downloading; use \code{purge = 7} (see the "Re-downloading" section
+of \code{\link[=prepInputs]{prepInputs()}}).
 }
 \item{\code{parallel.cores}}{
 Default: \code{NULL}, meaning \code{parallelly::freeCores()}. Degree of parallelism
@@ -285,16 +336,17 @@ Default: \code{terra::rast}. Can be \code{raster::raster} for backwards compatib
 Can be set using environment variable \code{R_REPRODUCIBLE_RASTER_READ}.
 }
 \item{\code{shapefileRead}}{
-Default \code{NULL}. Used during \code{prepInputs} when reading a \code{.shp} file.
-If \code{NULL}, it will use \code{sf::st_read} if \code{sf} package is available; otherwise,
-it will use \code{raster::shapefile}
+Default \code{"sf::st_read"}. Used during \code{prepInputs} when reading a \code{.shp} file.
+If the \code{sf} or \code{DBI} package is not installed, \code{"terra::vect"} is used instead.
+Set \code{"terra::vect"} to get a \code{SpatVector} regardless.
 }
 \item{\code{showSimilar}}{
 Default \code{FALSE}. Passed to \code{Cache}.
 }
 \item{\code{showCachePreWarm}}{
-Default \code{TRUE} (override with environment variable
-\code{R_REPRODUCIBLE_SHOWCACHE_PREWARM}). When \code{TRUE}, a \code{Cache(showSimilar = TRUE)}
+Default \code{interactive()} (override with environment variable
+\code{R_REPRODUCIBLE_SHOWCACHE_PREWARM}): a batch run rarely calls \code{showCache()} again
+after the pre-warm has finished. When \code{TRUE}, a \code{Cache(showSimilar = TRUE)}
 call spawns a one-time background process (a fork; not on Windows) that
 pre-scans the flat-file cache so the subsequent \code{showCache()}/\code{showSimilar}
 lookup returns quickly for large caches. This is skipped automatically under
@@ -351,11 +403,12 @@ seconds.
 \item{\code{urlLog}}{
 Default: \code{NULL}. Controls whether \code{prepInputs()} / \code{preProcess()} keep a
 record of the files and web addresses (URLs) they download. \code{NULL} (the
-default) records each download as a permanent tag on the matching cache
-entry, which you can look up later with
-\code{showCache(userTags = "reproducible.url")}; it keeps no in-session list.
-\code{TRUE} additionally keeps an in-memory list for the current session, which
-you can read with \code{\link[=prepInputsLog]{prepInputsLog()}} and empty with \code{\link[=clearUrlLog]{clearUrlLog()}}.
+default) and \code{TRUE} keep an in-memory list for the current session, which
+you can read with \code{\link[=prepInputsLog]{prepInputsLog()}} and empty with \code{\link[=clearUrlLog]{clearUrlLog()}}; a
+download made inside \code{Cache()} is also recorded as a permanent tag on the
+matching cache entry, which you can look up later with
+\code{\link[=urlLog]{urlLog()}}. Code that downloads by other means records its downloads with
+\code{\link[=logUrlAccess]{logUrlAccess()}}. The full description of the ledger is in \code{\link[=prepInputsLog]{prepInputsLog()}}.
 \code{FALSE} turns the recording off completely. Advanced: you may instead
 supply an environment (records are appended to \code{env$records}, which you
 own and manage) or a function (called once with each record).
@@ -407,6 +460,15 @@ be identical to using a previous version of \verb{reproducible (<3.0)}.
 \item{\code{useCloud}}{
 Default \code{FALSE}. Passed to \code{Cache}.
 }
+\item{\code{useCOG}}{
+Default \code{TRUE}. When \code{prepInputs} is given a web URL to a GeoTIFF and a spatial
+argument (\code{to}, \code{cropTo} or \code{maskTo}), it reads only the part of the file it needs,
+if the server provides the file as a Cloud Optimized GeoTIFF (COG). For a single
+study area this is much faster than downloading the whole file. If a project uses
+MANY different study areas with the same file, setting \code{FALSE} may be faster: the
+full file is downloaded once, and each study area then runs its \code{postProcess}
+steps on that local copy. See \code{prepInputsCOG()}.
+}
 \item{\code{useDBI}}{
 Default: \code{FALSE}, i.e., the file-backed cache metadata backend, which writes
 one small metadata file per \code{cacheId} alongside the cached object in
@@ -425,6 +487,12 @@ metadata are converted to the other backend on first use, without loss.
 Default value can be overridden by setting environment variable
 \code{R_REPRODUCIBLE_USE_DBI} to \code{"true"} or \code{"false"}.
 As of version 0.3, the database backend is \pkg{DBI} instead of \pkg{archivist}.
+Together with \code{drv} and \code{conn}, this picks one of three backends:
+\code{useDBI = FALSE} and neither set: the file backend;
+\code{useDBI = TRUE} and neither set: \code{SQLite}, in \code{cache.db} in the \code{cachePath};
+\code{drv} or \code{conn} set: that database (e.g., Postgres), whatever \code{useDBI} is.
+\code{Cache()} then turns \code{useDBI} on, with a message. To go back to the file backend,
+set \code{drv} and \code{conn} to \code{NULL} as well as \code{useDBI} to \code{FALSE}.
 }
 \item{\code{useGdown}}{
 Default: \code{FALSE}. If a user provides a Google Drive url to \code{preProcess}/\code{prepInputs},
@@ -535,6 +603,14 @@ calls to \code{\link[=CacheDigest]{CacheDigest()}}. This is passed to \code{dige
 Mostly this would be changed from default \code{Inf} if the digesting is taking too long.
 Use this with caution, as some objects will have \emph{many} \code{NA} values in their first
 \emph{many} elements
+}
+\item{\code{lockFileRemove}}{
+Default: \code{TRUE}. Delete each lock file (e.g. \verb{<cacheId>.lock} in the cache) when its lock is
+released, so lock files exist only while in use. Needs a \code{filelock} whose \code{unlock()} has a
+\code{remove} argument (PredictiveEcology/filelock >= 1.0.3.9002); with any other \code{filelock}, or on
+Windows, the files are kept as before. Set it to \code{FALSE} while processes with an older
+\code{filelock} share a cache or lock files with newer ones: an older \code{filelock} does not notice
+that a file it waits on was deleted, so it could hold a lock at the same time as a newer one.
 }
 \item{\code{useragent}}{
 Default: \code{"https://github.com/PredictiveEcology/reproducible"}.

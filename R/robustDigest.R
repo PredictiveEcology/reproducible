@@ -171,7 +171,10 @@ setMethod(
           length = length, quick = quick,
           algo = algo, classOptions = classOptions
         ) # don't include object@data -- these are volatile
-        forDig <- list(out, dig)
+        ## which band of which file each layer reads, unless the layers are every band of each
+        ## file in order (then nothing is added, so those digests are unchanged)
+        layerBands <- .spatRasterLayerBands(object)
+        forDig <- if (is.null(layerBands)) list(out, dig) else list(out, dig, layerBands)
       } else {
         warns <- withCallingHandlers(forDig <- terra::wrap(object),
                                      warning = function(w) {
@@ -202,7 +205,7 @@ setMethod(
       forDig <- .wrap(object)
     } else if (inherits(object, "drive_id")) {
       if (.requireNamespace("googledrive")) {
-        forDig <- try(googledrive::drive_get(object))
+        forDig <- try(.gdriveRetry(googledrive::drive_get(object)))
         if (inherits(forDig, "try-error")) {
           message("Detected that object is a googledrive id; can't access it online; ",
                   "evaluating only the url as character string")
@@ -216,6 +219,29 @@ setMethod(
     return(out)
   }
 )
+
+# Which band of which source file each layer of a file-backed SpatRaster reads, as
+# list(source = <index of the layer's file among the files, in order of first use>,
+# band = <band in that file>), or NULL when the layers are every band of each file, in order.
+# The files' contents, the dimensions and the layer names are digested already, but not this:
+# two subsets of one file (terra::subset(r, c(1, 1, 2)) and terra::subset(r, c(2, 2, 1)))
+# given the same names digested the same, so a cached call returned one's result for the
+# other. NULL keeps the digest of an ordinary (whole-file) raster as it was, so existing
+# cache entries stay valid. A file terra cannot open counts as not whole.
+.spatRasterLayerBands <- function(object) {
+  sb <- tryCatch(terra::sources(object, bands = TRUE), error = function(e) NULL)
+  if (is.null(sb)) return(NULL) # a terra without `bands =`: digest as before
+  src <- as.character(sb$source)
+  files <- unique(src[nzchar(src)])
+  if (!length(files)) return(NULL)
+  whole <- tryCatch({
+    full <- terra::sources(terra::rast(files), bands = TRUE)
+    identical(src, as.character(full$source)) &&
+      identical(as.integer(sb$bands), as.integer(full$bands))
+  }, error = function(e) FALSE)
+  if (whole) return(NULL)
+  list(source = match(src, files), band = as.integer(sb$bands))
+}
 
 # Platform-stable digest representation of a SpatVector. Used by .robustDigest()
 # when the digest version (.digestVersion()) is >= 4. The previous
@@ -611,7 +637,27 @@ basenames3 <- function(object, nParentDirs) {
 .robustDigestFormatOnly <- function(object, .objects, length, algo, quick,
                                     classOptions) {
   object <- .removeCacheAtts(object)
+  if (is.call(object)) object <- .digestEmbeddedS4(object, algo = algo)
   .doDigest(format(object), algo = algo)
+}
+
+# A call can hold evaluated objects, e.g. the values Cache() puts in place of names in an
+# unevaluated pipe. format() prints an S4 object such as a terra SpatVector as
+# `new("SpatVector", pntr = new("Rcpp_SpatVector", .xData = <environment>))`, the same for
+# every object, so calls using different ones got the same digest. Replace each S4 object
+# (not functions: a generic such as terra::aggregate is S4) by its own .robustDigest; calls
+# without one format exactly as before, so their digests do not change.
+.digestEmbeddedS4 <- function(x, algo) {
+  for (i in seq_along(x)) {
+    if (identical(x[[i]], quote(expr = ))) next # an empty argument, as in x[, 1]
+    el <- x[[i]]
+    if (is.call(el)) {
+      x[[i]] <- .digestEmbeddedS4(el, algo = algo)
+    } else if (isS4(el) && !is.function(el)) {
+      x[[i]] <- paste(.robustDigest(el, algo = algo), collapse = "")
+    }
+  }
+  x
 }
 
 .doDigest <- function(x, algo, length = Inf, file,

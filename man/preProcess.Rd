@@ -105,14 +105,20 @@ in the function call, it must be a call naming
 as the file path to the file to load. See details and examples below.}
 
 \item{dlFun}{Optional "download function" name, such as \code{"raster::getData"}, which does
-custom downloading, in addition to loading into R. Still experimental.}
+custom downloading, in addition to loading into R. Still experimental.
+In a quoted \code{dlFun}, \code{targetFile} and \code{destinationPath} are the values
+\code{prepInputs()} is using (\code{destinationPath} is the shared folder when
+\code{reproducible.destinationPathShared} is set), the \code{...} values are visible,
+and other names resolve from the calling environment.}
 
 \item{quick}{Logical. This is passed internally to \code{\link[=Checksums]{Checksums()}}
 (the quickCheck argument), and to
 \code{\link[=Cache]{Cache()}} (the quick argument). This results in faster, though
 less robust checking of inputs. See the respective functions.}
 
-\item{overwrite}{Logical. Passed to \code{writeTo} (possibly inside \code{postProcess}) and \code{postProcess}.}
+\item{overwrite}{Deprecated and ignored. A file is downloaded again when it is missing or
+fails its \file{CHECKSUMS.txt} check, and replaces the local copy; use \code{purge = 7} to
+download again on request, and \code{\link[=prepInputs]{prepInputs()}}'s \code{overwrite} for its \code{writeTo} file.}
 
 \item{purge}{Logical or Integer. \code{0/FALSE} (default) keeps existing \code{CHECKSUMS.txt} file and
 \code{prepInputs} will write or append to it. \code{1/TRUE} will deleted the entire \code{CHECKSUMS.txt} file.

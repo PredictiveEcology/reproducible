@@ -97,6 +97,30 @@
 #' the extent of the `from` (as it is after crop, project, mask). Thus the second
 #' crop removes all NA cells so they are tight to the mask.
 #'
+#' @section Cropping to a raster in another CRS:
+#' When `cropTo` is a raster in a different CRS from `from`, only its extent in the CRS of
+#' `from` is needed. `cropTo()` gets it by projecting 201 points along each edge of the
+#' `cropTo` extent and taking their extent. It does not project the raster's cells, which
+#' was slow (minutes for a 5000 x 5000 raster) and, because `terra` snaps the projected
+#' cells to a new grid, could be up to one output cell too large or too small on any side.
+#' Projecting only the 4 corners of the extent misses the curvature of the edges.
+#'
+#' The table compares each way of getting the extent to the true footprint, found by
+#' projecting every cell corner. Values are how far each misses (short) or overshoots
+#' (over) on the worst side, in units of the target CRS.
+#'
+#' | Case | 4 corners | All cells (old) | Densified outline | Points along edges |
+#' |---|---|---|---|---|
+#' | Canada 5 km, EPSG:3978 to lon/lat | 12.7 short | exact | exact | exact |
+#' | Canada 5 km, EPSG:3978 to UTM 11 | 1.7 km off | 1.5 km short, 1.7 km over | exact | exact |
+#' | lon/lat Canada to EPSG:3978 | 1,300 km short | 4.7 km short | 1,110 km short | exact |
+#' | lon/lat 1 degree box to EPSG:3978 | 0.4 km over | 0.4 km short | exact | exact |
+#' | 150 km box, 300 m, Lambert to Lambert | 8 m short | 37 m over | exact | exact |
+#'
+#' "Densified outline" is `terra::densify()` on the extent polygon. It fails for a lon/lat
+#' `cropTo` because it adds points along great circles, while the edges of a lon/lat box
+#' are lines of latitude.
+#'
 #' @return
 #' An object of the same class as `from`, but potentially cropped (via [cropTo()]),
 #' projected (via [projectTo()]), masked (via [maskTo()]), and written to disk
@@ -137,10 +161,17 @@
 #' @param overwrite Logical. Used if `writeTo` is not `NULL`; also if `terra` determines
 #'   that the object requires writing to disk during a `crop`, `mask` or `project` call
 #'   e.g., because it is too large.
+#' @param rasterize `FALSE` (default), `TRUE`, or a named list of arguments to
+#'   [terra::rasterize()], e.g. `list(field = "value", fun = "max", touches = TRUE)`.
+#'   If not `FALSE`, a Vector `from` is cropped and projected as usual, then rasterized onto
+#'   `projectTo` (or `to`), which must be Gridded; masking and writing are then done on the
+#'   raster, and a `SpatRaster` is returned. With `TRUE`, cells covered by a polygon are 1,
+#'   others `NA`.
 #' @param ... Arguments passed to `terra::mask` (for `maskTo`), `terra::project` (for `projectTo`)
 #'   or `terra::writeRaster` (for `writeTo`) and not used for `cropTo`, as well `postProcess`'s
 #'   `rasterToMatch` and `studyArea` arguments (see below). Commonly used arguments might be
-#'   `method`, `touches`, and `datatype`. If `filename` is passed, it will be ignored; use
+#'   `method`, `touches`, `datatype`, and `gdal` (GDAL creation options for the written file,
+#'   e.g. `c("INTERLEAVE=BAND", "TILED=YES")`; `NUM_THREADS=1` is added unless supplied). If `filename` is passed, it will be ignored; use
 #'   `writeTo = `.
 #' @inheritParams Cache
 #'
@@ -159,7 +190,7 @@
 postProcessTo <- function(from, to,
                           cropTo = NULL, projectTo = NULL, maskTo = NULL, writeTo = NULL,
                           overwrite = TRUE, verbose = getOption("reproducible.verbose"),
-                          ...) {
+                          rasterize = FALSE, ...) {
   st <- Sys.time()
   remapOldArgs(...) # converts studyArea, rasterToMatch, filename2, useSAcrs, targetCRS
 
@@ -185,11 +216,23 @@ postProcessTo <- function(from, to,
                              is.null(projectTo), is.null(writeTo))
   if (needPostProcessing) {
     if (.isGridded(from)) {
+      ## memfrac below 0.1 (even 0.01) makes terra work in tiny chunks; project() was
+      ## ~15x slower at memfrac = 0
+      co <- capture.output(origMemfrac <- terra::terraOptions()$memfrac)
+      if (isTRUE(origMemfrac < 0.1)) {
+        warning(.message$memfracTooLow(origMemfrac), call. = FALSE)
+        terra::terraOptions(memfrac = 0.1)
+        on.exit(terra::terraOptions(memfrac = origMemfrac), add = TRUE)
+      }
       if (getOption("reproducible.leaveOnDisk", TRUE)) {
-        co <- capture.output(origMemFrac <- terra::terraOptions()$memfrac)
-        if (identical(origMemFrac, 0.5)) { # 0.5 is the default in `terra` on Dec 15, 2025
-          terra::terraOptions(memfrac = 0)
-          on.exit(terra::terraOptions(memfrac = origMemFrac))
+        co <- capture.output(origToDisk <- terra::terraOptions()$todisk)
+        if (!isTRUE(origToDisk)) {
+          terra::terraOptions(todisk = TRUE)
+          ## add = TRUE: without it this on.exit *replaces* whatever the function has
+          ## already registered, so a second restore below (or any future one) would be
+          ## dropped and its option left changed process-wide. Ordering happens to save
+          ## it today, which is exactly why it should not be relied on.
+          on.exit(terra::terraOptions(todisk = origToDisk), add = TRUE)
         }
       }
       # Cap terra per-raster memory for the duration of this call. On high-RAM
@@ -198,7 +241,7 @@ postProcessTo <- function(from, to,
       # IMPORTANT: only apply if the user hasn't already set memmax themselves.
       # terra treats memmax as "ignored" when NA / NULL / <= 0 (default is -1),
       # so a positive finite value means the user opted in deliberately and we
-      # must respect it -- mirrors the leaveOnDisk / memfrac handling above.
+      # must respect it -- mirrors the leaveOnDisk / todisk handling above.
       .tmMax <- getOption("reproducible.terraMemmax", NULL)
       if (!is.null(.tmMax) && is.numeric(.tmMax) && is.finite(.tmMax) && .tmMax > 0) {
         co <- capture.output(.origMemmax <- terra::terraOptions()$memmax)
@@ -230,6 +273,12 @@ postProcessTo <- function(from, to,
     )
     # ASSERTION STEP
     postProcessToAssertions(from, to, cropTo, maskTo, projectTo)
+    if (!isFALSE(rasterize)) {
+      rasterizeTemplate <- if (.isGridded(projectTo)) projectTo else to
+      if (!.isVector(from) || !.isGridded(rasterizeTemplate))
+        stop("rasterize needs a Vector `from` and a Gridded `projectTo` or `to`")
+      rasterizeArgs <- if (is.list(rasterize)) rasterize else list()
+    }
 
     # Get the original class of from so that it can be recovered
     origFromClass <- is(from)
@@ -293,6 +342,14 @@ postProcessTo <- function(from, to,
         list(...),
         if (.injectMethodNear) list(method = "near")
       )) # need to project with edges intact
+      # RASTERIZE STEP: the projected Vector onto the template grid; the rest is on a raster
+      if (!isFALSE(rasterize)) {
+        if (!.isSpatVector(from)) from <- terra::vect(from)
+        from <- do.call(terra::rasterize, c(list(x = from,
+                                                 y = terra::rast(rasterizeTemplate)), rasterizeArgs))
+        isSpatRasterHere <- TRUE
+        origFromClass <- is(from)
+      }
       from <- maskTo(from, maskTo, verbose = verbose, ..., overwrite = overwrite)
       from <- cropTo(from, cropTo, needBuffer = FALSE, verbose = verbose, ..., overwrite = overwrite) # need to recrop to trim excess pixels in new projection
 
@@ -396,7 +453,9 @@ isSpatial <- function(x) inherits(x, "Spatial")
 isSpat2 <- function(origClass) any(origClass %in% c("SpatVector", "SpatRaster"))
 isRaster <- function(x) inherits(x, "Raster")
 isCRSSF <- function(x) inherits(x, "crs")
-isCRScharacter <- function(x) is.character(x) && (grepl("DATUM", x) || grepl("+proj", x) || grepl("epsg:", x))
+# WKT names its datum DATUM, or ENSEMBLE for WGS 84 and its projections (e.g. UTM, EPSG:3413)
+isCRScharacter <- function(x) is.character(x) &&
+  (grepl("DATUM|ENSEMBLE", x) || grepl("+proj", x) || grepl("epsg:", x, ignore.case = TRUE))
 isCRSTerra <- function(x) inherits(x, "CRS") || (is.character(x) && startsWith(x, "GEOGCRS"))
 
 #' Fix common errors in GIS layers, using `terra`
@@ -518,7 +577,14 @@ maskTo <- function(from, maskTo, # touches = FALSE,
         }
 
         # New to deal with case where `maskTo` is a SpatRaster
-        if (.isGridded(maskTo)) {
+        # A raster on the same grid as `from` (as after `projectTo` in `postProcessTo`) masks
+        # it directly, in one pass. Turning it into polygons first took 10 s on 100 million cells.
+        sameGrid <- .isGridded(maskTo) && .isSpatRaster(from) &&
+          isTRUE(terra::compareGeom(from, maskTo, lyrs = FALSE, crs = TRUE, ext = TRUE,
+                                    rowcol = TRUE, res = TRUE, stopOnError = FALSE))
+        if (sameGrid) {
+          maskTo <- maskTo[[1]] # in case it is a multilayer stack; take first
+        } else if (.isGridded(maskTo)) {
           maskToTmp <- !is.na(maskTo)[[1]] # the [[1]] is in case it is a multilayer stack; take first
 
           # Memory safe alternative to maskToTmp[maskToTmp[] == 0] <- NA
@@ -624,7 +690,11 @@ maskTo <- function(from, maskTo, # touches = FALSE,
                   if (terra::ext(maskTo) > terra::ext(from)) {
                     maskTo <- terra::crop(maskTo, from)
                   }
-                  terra::mask(from, maskTo, overwrite = overwrite)
+                  dotArgs <- intersect(...names(), setdiff(c(writeRasterArgs, maskArgs), "touches"))
+                  if (length(dotArgs)) {
+                    dotArgs <- list(...)[dotArgs]
+                  }
+                  do.call(terra::mask, append(list(from, maskTo, overwrite = overwrite), dotArgs))
                 } else {
                   if (.isSF(maskTo) || isSpatial(maskTo)) {
                     maskTo <- terra::vect(maskTo) # alternative is stars, and that is not Suggests
@@ -957,8 +1027,17 @@ cropTo <- function(from, cropTo = NULL, needBuffer = FALSE, overwrite = FALSE,
                 }
 
                 cropToInFromCRS <- terra::project(convH, terraCRSFrom)
+              } else if (.isGridded(cropTo)) {
+                ## only the extent is needed, so project points along its edges, not every
+                ## cell; see "Cropping to a raster in another CRS" in ?postProcessTo
+                e <- terra::ext(cropTo)
+                xs <- seq(terra::xmin(e), terra::xmax(e), length.out = 201)
+                ys <- seq(terra::ymin(e), terra::ymax(e), length.out = 201)
+                edges <- rbind(cbind(xs, terra::ymin(e)), cbind(xs, terra::ymax(e)),
+                               cbind(terra::xmin(e), ys), cbind(terra::xmax(e), ys))
+                cropToInFromCRS <- terra::project(terra::vect(edges, crs = terra::crs(cropTo)),
+                                                  terraCRSFrom)
               } else {
-                # cropToVec <- terra::as.polygons(terra::ext(cropTo), crs = terra::crs(cropTo))
                 cropToInFromCRS <- terra::project(cropTo, terraCRSFrom)
               }
               ext <- terra::ext(cropToInFromCRS) # create extent as an object; keeps crs correctly
@@ -1126,6 +1205,8 @@ writeTo <- function(from, writeTo, overwrite = getOption("reproducible.overwrite
 
       hasDatatype <- which(...names() %in% "datatype")
       datatype <- if (length(hasDatatype)) ...elt(hasDatatype) else NULL
+      hasGdal <- which(...names() %in% "gdal")
+      gdal <- if (length(hasGdal)) ...elt(hasGdal) else NULL
 
       if (isTRUE(isStack)) from <- raster::stack(from)
       if (isTRUE(isBrick)) from <- raster::brick(from)
@@ -1147,7 +1228,9 @@ writeTo <- function(from, writeTo, overwrite = getOption("reproducible.overwrite
           if (isFALSE(overwrite)) {
             stop(writeTo, " already exists and `overwrite = FALSE`; please set `overwrite = TRUE` and run again.")
           }
-          unlink(writeTo, force = TRUE, recursive = TRUE)
+          ## no unlink: each write below is renamed over the file, so it is never missing
+          ## and never partly written
+          if (any(dir.exists(writeTo))) unlink(writeTo[dir.exists(writeTo)], force = TRUE, recursive = TRUE)
         }
         if (isSpatRaster || .isVector(from)) {
           ## trying to prevent write failure and subsequent overwrite error with terra::writeRaster
@@ -1158,43 +1241,28 @@ writeTo <- function(from, writeTo, overwrite = getOption("reproducible.overwrite
           #   unlink(writeTo, force = TRUE, recursive = TRUE)
           # }
           if (isSpatRaster) {
-            ## if the file still exists it's probably already "loaded"
-            ## and `terra` can't overwrite it even if `overwrite = TRUE`
-            ## this can happen when multiple modules touch the same object
-            if (!any(file.exists(writeTo))) {
-              ## NUM_THREADS=1: a default write allocates a GDAL thread pool sized
-              ## to the core count that is never released, which makes any later
-              ## fork() (e.g. tiling) deadlock. `datatype = NULL` together with
-              ## `gdal =` throws Rcpp::not_compatible in terra, so drop the NULL.
-              wrArgs <- list(from, filename = writeTo, overwrite = FALSE,
-                             gdal = "NUM_THREADS=1")
-              if (!is.null(datatype)) wrArgs$datatype <- datatype
-              from <- do.call(terra::writeRaster, wrArgs)
-              writeDone <- TRUE
-            } else {
-              stop("File can't be unlinked for overwrite.")
-            }
+            ## NUM_THREADS=1: a default write allocates a GDAL thread pool sized
+            ## to the core count that is never released, which makes any later
+            ## fork() (e.g. tiling) deadlock. `datatype = NULL` together with
+            ## `gdal =` throws Rcpp::not_compatible in terra, so drop the NULL.
+            ## A caller's `gdal` creation options are kept; NUM_THREADS=1 is added unless
+            ## the caller sets NUM_THREADS.
+            if (!any(grepl("^NUM_THREADS=", gdal))) gdal <- c(gdal, "NUM_THREADS=1")
+            wrArgs <- list(from, writeTo, overwrite = FALSE, gdal = gdal)
+            if (!is.null(datatype)) wrArgs$datatype <- datatype
+            from <- do.call(saveViaTemp, wrArgs) # re-opened from the final file
+            writeDone <- TRUE
           } else {
-            if (.isSF(from)) {
-              written <- sf::st_write(from, dsn = writeTo)
-            } else {
-              written <- terra::writeVector(from, filename = writeTo, overwrite = FALSE)
-            }
+            saveViaTemp(from, writeTo) # the lookup picks the vector writer by class
             writeDone <- TRUE
           }
         } else if (isRaster) {
           nlyrsFrom <- nlayers2(from)
           if (nlyrsFrom == 1 || length(writeTo) == 1) {
-            from <- terra::writeRaster(from,
-                                       filename = writeTo, overwrite = overwrite,
-                                       datatype = datatype
-            )
+            from <- saveViaTemp(from, writeTo, datatype = datatype)
           } else {
             outs <- lapply(seq(nlyrsFrom), function(ind) {
-              out <- terra::writeRaster(from[[ind]],
-                                        filename = writeTo[ind], overwrite = overwrite,
-                                        datatype = datatype
-              )
+              saveViaTemp(from[[ind]], writeTo[ind], datatype = datatype)
             })
             from <- raster::stack(outs)
           }
@@ -1203,7 +1271,7 @@ writeTo <- function(from, writeTo, overwrite = getOption("reproducible.overwrite
           fe <- .fileExtsKnown()
           whType <- fe$extension %in% tools::file_ext(writeTo)
           if (any(whType)) {
-            eval(parse(text = fe$saveFun[whType]))(from, writeTo)
+            saveViaTemp(from, writeTo)
           } else {
             messagePreProcess("... nothing written; object not a known object type to write.",
                               verbose = verbose

@@ -151,3 +151,103 @@ test_that("linkOrCopy tries a symlink before copying on unix", {
   expect_true(file.exists(to))
   expect_identical(readLines(to, warn = FALSE), "payload")
 })
+
+test_that("linkOrCopy tolerates self-referential from/to pairs, alone and mixed", {
+  testInit()
+
+  ## Regression: a file already at its destination cannot be linked or copied
+  ## onto itself -- file.copy() raises "file can not be copied both 'from' and
+  ## 'to'". The guard used to be `!all(normPath(to) %in% normPath(from))`, which
+  ## is set membership rather than pairwise AND all-or-nothing, so a vector that
+  ## mixed self-referential pairs with real ones fell through and errored. This
+  ## is reached in practice via prepInputs when some needed files are already in
+  ## getOption("reproducible.inputPaths") and others are not.
+  a <- file.path(tmpdir, "a.txt")
+  b <- file.path(tmpdir, "b.txt")
+  writeLines("A", a)
+  writeLines("B", b)
+
+  ## 1. Every pair self-referential -- no-op, no error.
+  expect_true(isTRUE(all(suppressMessages(linkOrCopy(a, a, verbose = 0)))))
+  expect_identical(readLines(a, warn = FALSE), "A")
+
+  ## 2. Mixed: one self-referential pair, one real copy. This is the case that
+  ##    used to error out entirely, taking the legitimate copy down with it.
+  bTo <- file.path(tmpdir, "sub", "b-copy.txt")
+  res <- suppressMessages(
+    linkOrCopy(from = c(a, b), to = c(a, bTo), verbose = 0)
+  )
+  expect_true(isTRUE(all(res)))
+  expect_true(file.exists(bTo))
+  expect_identical(readLines(bTo, warn = FALSE), "B")
+  expect_identical(readLines(a, warn = FALSE), "A")
+
+  ## 3. A `to` that merely collides with an unrelated `from` must still copy --
+  ##    the old `%in%` test could skip real work here.
+  c1 <- file.path(tmpdir, "c.txt")
+  writeLines("C", c1)
+  res3 <- suppressMessages(linkOrCopy(from = c1, to = b, verbose = 0))
+  expect_true(isTRUE(all(res3)))
+  expect_identical(readLines(b, warn = FALSE), "C")
+})
+
+test_that("linkOrCopy does not copy a kept hard link onto itself when other links fail", {
+  testInit()
+
+  ## Regression (FireSense, 2026-09-23): Cache saved 13 files; 12 could not be hard-linked (they
+  ## were on another filesystem), and the 13th -- a terra temp raster -- was already in the cache
+  ## as a hard link of itself. `result` was only as long as the linkable subset, so the copy
+  ## fallback recycled it over all 13 files, and file.copy() onto the hard link truncated the
+  ## raster and its cached copy to 0 bytes.
+  other <- "/dev/shm"
+  skip_if_not(dir.exists(other) && file.access(other, 2) == 0, "no /dev/shm to put files on another filesystem")
+  dOther <- file.path(other, paste0("reproducibleTest_", rndstr(1, 8)))
+  dir.create(dOther)
+  withr::defer(unlink(dOther, recursive = TRUE))
+  skip_if(identical(fs::file_info(dOther)$device_id, fs::file_info(tmpdir)$device_id),
+          "tempdir and /dev/shm are on the same filesystem")
+
+  far <- file.path(dOther, c("x.tif", "y.tif"))            # cannot be hard-linked into tmpdir
+  for (f in far) writeBin(as.raw(1:200), f)
+  near <- file.path(tmpdir, "spat_temp.tif")                # same filesystem as the cache
+  writeBin(as.raw(rep(7L, 5000)), near)
+  cacheDir <- file.path(tmpdir, "cacheOutputs")
+  dir.create(cacheDir)
+  to <- file.path(cacheDir, basename(c(far, near)))
+  file.link(near, to[3])                                    # already cached, as a hard link
+
+  suppressMessages(suppressWarnings(linkOrCopy(c(far, near), to, symlink = FALSE, verbose = 0)))
+
+  expect_equal(file.size(near), 5000)
+  expect_equal(file.size(to[3]), 5000)
+  expect_equal(file.size(to[1:2]), c(200, 200))             # the others were still copied
+})
+
+test_that("linkOrCopy links the files inside a directory, not just the directory", {
+  testInit()
+
+  ## Regression (FIIS TSA02, 2026-10-04): preProcess linked `tsa22_thlb.gdb` -- an ESRI file
+  ## geodatabase, which is a directory -- out of destinationPathShared. linkOrCopy() created
+  ## the directory at `to`, linked nothing into it, and reported "Hardlinked ... no copy/copies
+  ## made", so terra::vect() then failed on an empty directory.
+  src <- file.path(tmpdir, "shared", "x.gdb")
+  dir.create(file.path(src, "sub"), recursive = TRUE)
+  files <- c("a00000001.gdbtable", "gdb", file.path("sub", "timestamps"))
+  for (f in files) writeLines(f, file.path(src, f))
+  to <- file.path(tmpdir, "dest", "x.gdb")
+
+  res <- suppressMessages(linkOrCopy(src, to, symlink = FALSE, verbose = 0))
+
+  expect_true(isTRUE(all(res)))
+  expect_setequal(list.files(to, recursive = TRUE), files)
+  expect_identical(readLines(file.path(to, "sub", "timestamps"), warn = FALSE),
+                   file.path("sub", "timestamps"))
+
+  ## The directory listed together with its own files, as preProcess passes them: each
+  ## file is placed once.
+  to2 <- file.path(tmpdir, "dest2", "x.gdb")
+  res <- suppressMessages(linkOrCopy(c(src, file.path(src, files)), c(to2, file.path(to2, files)),
+                                     symlink = FALSE, verbose = 0))
+  expect_true(isTRUE(all(res)))
+  expect_setequal(list.files(to2, recursive = TRUE), files)
+})

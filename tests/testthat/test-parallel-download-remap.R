@@ -211,6 +211,56 @@ test_that("listGoogleDriveFolder lists from the mirror (no drive_ls) when remapp
                    "a.tif")
 })
 
+# A bucket that denies anonymous ListBucket cannot be listed; the manifest's own
+# file rows under the dir row's prefix answer the folder listing instead.
+mirrorDirManifest <- function(dirUrl, dirId) {
+  base <- "https://mirror/b/SCANFI_v2/"
+  data.frame(
+    filename = c("2020", "a.tif", "b.tif", "deep.tif", "other.tif"),
+    url = c(dirUrl, paste0(base, "2020/a.tif"), paste0(base, "2020/b.tif"),
+            paste0(base, "2020/sub/deep.tif"), paste0(base, "2010/other.tif")),
+    id = c(dirId, "fA", "fB", "fD", "fO"),
+    type = c("dir", "file", "file", "file", "file"),
+    stringsAsFactors = FALSE)
+}
+
+test_that("listGoogleDriveFolder lists direct-child file rows from the manifest, not the bucket (listing-URL form)", {
+  skip_if_not_installed("googledrive")
+  dirId <- "15T4HIFeqzwp0TuOuxmYoexuXdLFnCZBi"
+  withr::local_options(reproducible.urlRemap = mirrorDirManifest(
+    "https://mirror/b/?prefix=SCANFI_v2%2F2020%2F&delimiter=/", dirId))
+  testthat::local_mocked_bindings(
+    .bucketDirList = function(...) stop("must not list"))
+  out <- reproducible::listGoogleDriveFolder(dirId, verbose = 0)
+  expect_identical(out$name, c("a.tif", "b.tif"))
+  expect_identical(out$url, c("https://mirror/b/SCANFI_v2/2020/a.tif",
+                              "https://mirror/b/SCANFI_v2/2020/b.tif"))
+})
+
+test_that("listGoogleDriveFolder lists from the manifest for a plain-prefix dir url", {
+  skip_if_not_installed("googledrive")
+  dirId <- "15T4HIFeqzwp0TuOuxmYoexuXdLFnCZBi"
+  withr::local_options(reproducible.urlRemap = mirrorDirManifest(
+    "https://mirror/b/SCANFI_v2/2020", dirId)) # no trailing slash
+  testthat::local_mocked_bindings(
+    .bucketDirList = function(...) stop("must not list"))
+  out <- reproducible::listGoogleDriveFolder(dirId, verbose = 0)
+  expect_identical(out$name, c("a.tif", "b.tif"))
+})
+
+test_that("a dir row with no matching file rows falls back to .bucketDirList", {
+  skip_if_not_installed("googledrive")
+  dirId <- "15T4HIFeqzwp0TuOuxmYoexuXdLFnCZBi"
+  withr::local_options(reproducible.urlRemap = data.frame(
+    filename = "2030", url = "https://mirror/b/?prefix=SCANFI_v2%2F2030%2F&delimiter=/",
+    id = dirId, type = "dir", stringsAsFactors = FALSE))
+  testthat::local_mocked_bindings(
+    .bucketDirList = function(u, verbose = 1) data.frame(
+      name = "z.tif", url = "https://mirror/b/SCANFI_v2/2030/z.tif", size = 1,
+      stringsAsFactors = FALSE))
+  expect_identical(reproducible::listGoogleDriveFolder(dirId, verbose = 0)$name, "z.tif")
+})
+
 test_that("listGoogleDriveFolder falls back to drive_ls (Drive file urls) when not remapped", {
   skip_if_not_installed("googledrive")
   withr::local_options(reproducible.urlRemap = NULL)
@@ -609,6 +659,36 @@ test_that("dlGeneric takes the parallel path when the URL was redirected by the 
   expect_identical(basename(res$destFile), "big.tif")
 })
 
+test_that("dlGeneric takes the parallel path for a URL remapped earlier (prepInputs/preProcess)", {
+  skip_if_not_installed("curl")
+  skip_if_not_installed("httr2")
+  id <- "13-atqi_7ogRPIFxOoJZoUDYdQCJ5-a_u"
+  manifest <- data.frame(filename = "big.tif", url = "http://x/big.tif",
+                         id = id, stringsAsFactors = FALSE)
+  withr::local_options(
+    reproducible.parallel.streams = 8L,
+    reproducible.parallel.threshold = 1L,
+    reproducible.urlRemap = manifest
+  )
+  old <- reproducible:::.pkgEnv[["remappedUrls"]]
+  withr::defer(assign("remappedUrls", old, envir = reproducible:::.pkgEnv))
+  url <- reproducible:::.remapUrlEarly(paste0("https://drive.google.com/file/d/", id), verbose = 0)
+  expect_identical(url, "http://x/big.tif")
+  dp <- withr::local_tempdir()
+  called <- FALSE
+  testthat::local_mocked_bindings(
+    .probeRange = function(...) list(size = 1e6, acceptRanges = TRUE),
+    .parallelRangedDownload = function(url, destFile, size, n, verbose) {
+      called <<- TRUE
+      writeBin(as.raw(rep(0L, 10)), destFile)
+      TRUE
+    }
+  )
+  # the mirror url maps to itself in the manifest, so dlGeneric's own remap changes nothing
+  reproducible:::dlGeneric(url, destinationPath = dp, verbose = 0)
+  expect_true(called)
+})
+
 test_that("dlGeneric does NOT use the parallel path when the URL was not redirected", {
   skip_if_not_installed("curl")
   skip_if_not_installed("httr2")
@@ -776,4 +856,27 @@ test_that("fork counts respect _R_CHECK_LIMIT_CORES_, download does not", {
   withr::with_envvar(c("_R_CHECK_LIMIT_CORES_" = NA), {
     expect_identical(reproducible:::.parallelUpload(), 7L)
   })
+})
+
+test_that("preProcess remaps a Drive URL by id before contacting Drive", {
+  testInit()
+  id <- "13-atqi_7ogRPIFxOoJZoUDYdQCJ5-a_u"
+  manifest <- data.frame(filename = "a.tif", url = "https://mirror/a.tif",
+                         id = id, stringsAsFactors = FALSE)
+  withr::local_options(reproducible.urlRemap = manifest)
+  seen <- NULL
+  testthat::local_mocked_bindings(
+    assessGoogle = function(...) stop("assessGoogle must not be called when id matches"),
+    .remoteDirProbe = function(...) FALSE,
+    dlGeneric = function(url, destinationPath, targetFile, ...) {
+      seen <<- url
+      f <- file.path(destinationPath, "a.tif")
+      writeLines("x", f)
+      list(destFile = f)
+    })
+  tmpdir <- withr::local_tempdir()
+  preProcess(url = paste0("https://drive.google.com/file/d/", id, "/view"),
+             targetFile = "a.tif", destinationPath = tmpdir, fun = NA, verbose = 0)
+  expect_identical(seen, "https://mirror/a.tif")
+  expect_true(file.exists(file.path(tmpdir, "a.tif")))
 })

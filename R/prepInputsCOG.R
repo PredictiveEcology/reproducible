@@ -51,13 +51,37 @@ prepInputsCOG <- function(url,
 
   vsicurl_path <- paste0("/vsicurl/", url)
 
+  # From here the url is a remote GeoTiff and `to` is set, so a failure means the whole file
+  # is downloaded instead; say so, rather than leaving a long download unexplained.
+  fallBack <- function(why) {
+    messagePreProcess(.message$cogFallback(why), verbose = verbose)
+    "NULL"
+  }
+
+  # ---- GDAL settings for the remote read, for this call only ----------------
+  # The read is limited by decompressing tiles, so decode with 4 threads (not all cores: this
+  # runs on shared machines). Also merge adjacent tile ranges, reuse one HTTP/2 connection
+  # (over https only, "2TLS": plain http stays on HTTP/1.1, as some proxies mishandle the
+  # upgrade), and don't list the remote "directory" on open. A 300 km x 300 km read of a SCANFI v2
+  # layer (100 million cells) went from about 40 s to 8 s. Options the user has set are left alone.
+  gdalOpts <- c(GDAL_NUM_THREADS = "4",
+                GDAL_HTTP_MULTIPLEX = "YES", GDAL_HTTP_VERSION = "2TLS",
+                GDAL_HTTP_MERGE_CONSECUTIVE_RANGES = "YES",
+                GDAL_DISABLE_READDIR_ON_OPEN = "EMPTY_DIR", VSI_CACHE = "TRUE")
+  oldGdal <- terra::getGDALconfig(names(gdalOpts))
+  gdalOpts <- gdalOpts[!nzchar(oldGdal)]
+  if (length(gdalOpts)) {
+    terra::setGDALconfig(names(gdalOpts), gdalOpts)
+    on.exit(terra::setGDALconfig(names(gdalOpts), ""), add = TRUE)
+  }
+
   # ---- Open metadata-only remote connection --------------------------------
   r_meta <- tryCatch(
     terra::rast(vsicurl_path),
     error = function(e) NULL
   )
   if (is.null(r_meta))
-    return("NULL")
+    return(fallBack("the remote file could not be opened"))
 
   # ---- Reproject to_obj extent into COG's CRS for the window read ----------
   # Both `terra::crs()` and `postProcessTo()` can fail on a system where PROJ
@@ -66,16 +90,28 @@ prepInputsCOG <- function(url,
   # out to the regular `prepInputs` download path on any failure.
   cog_crs <- tryCatch(terra::crs(r_meta), error = function(e) NA_character_)
   if (is.na(cog_crs) || !nzchar(cog_crs))
-    return("NULL")
+    return(fallBack("the remote file has no CRS"))
+  # Only the extent of `to` is needed; for a raster, see .projectedExtent()
   to_reproj <- tryCatch(
-    postProcessTo(to_obj, to = cog_crs, verbose = verbose - 2),
+    if (.isGridded(to_obj)) {
+      .projectedExtent(to_obj, cog_crs)
+    } else {
+      postProcessTo(to_obj, to = cog_crs, verbose = verbose - 2)
+    },
     error = function(e) NULL
   )
   if (is.null(to_reproj))
-    return("NULL")
+    return(fallBack("`to` could not be projected to the remote file's CRS"))
   to_ext <- tryCatch(terra::ext(to_reproj), error = function(e) NULL)
   if (is.null(to_ext))
-    return("NULL")
+    return(fallBack("`to` has no extent"))
+  # A `to` outside the file would otherwise fall back to downloading all of it, only to crop
+  # it to nothing afterwards
+  # (compared directly: terra::intersect() is NULL for a zero-area `to`, such as a point, too)
+  e1 <- as.vector(terra::ext(r_meta))
+  e2 <- as.vector(to_ext)
+  if (e2[1] >= e1[2] || e2[2] <= e1[1] || e2[3] >= e1[4] || e2[4] <= e1[3])
+    stop(.message$cogNoOverlap(url))
 
   # ---- Window-crop: GDAL fetches only tile blocks intersecting to_ext ------
   # The /vsicurl/ windowed read can take minutes with no feedback. Writing the
@@ -93,7 +129,7 @@ prepInputsCOG <- function(url,
   }, error = function(e) NULL)
 
   if (is.null(r_windowed) || terra::ncell(r_windowed) == 0L)
-    return("NULL")
+    return(fallBack("the windowed read failed"))
 
   messagePreProcess(
     "prepInputsCOG: windowed remote read complete (tiled GeoTiff); full postProcess will follow",
@@ -101,4 +137,24 @@ prepInputsCOG <- function(url,
   )
 
   r_windowed
+}
+
+# The extent, in `crs`, of the raster `r`, for choosing the window to read. Projecting every
+# cell of a 100-million-cell `r` took 7 s. Instead this projects one point per pixel corner
+# along each edge, so no edge cell is missed however the edges bend, and joins GDAL's own
+# estimate for the geometry (no values), which also samples inside `r` and so catches a pole
+# inside it. Under 0.1 s. Errors if an edge point has no position in `crs` (e.g. a global `r`
+# into a conic projection), so the caller falls back to a full download.
+.projectedExtent <- function(r, crs) {
+  r <- terra::rast(r)
+  e <- as.vector(terra::ext(r))
+  xs <- seq(e[1], e[2], length.out = terra::ncol(r) + 1)
+  ys <- seq(e[3], e[4], length.out = terra::nrow(r) + 1)
+  # GDAL warns for each point outside the projection's domain; those are caught just below
+  pts <- suppressWarnings(
+    terra::project(rbind(cbind(xs, e[3]), cbind(xs, e[4]), cbind(e[1], ys), cbind(e[2], ys)),
+                   terra::crs(r), crs))
+  if (!all(is.finite(pts)))
+    stop("`to` has edge points with no position in the remote file's CRS")
+  terra::union(terra::ext(pts), terra::ext(terra::project(r, crs)))
 }

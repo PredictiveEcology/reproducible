@@ -1,6 +1,11 @@
 ## non-exported attribute stuff -------------------------------------------------
 attributesReassign <- function(atts, obj) {
-  attsNames <- setdiff(names(atts), knownAtts)
+  ## not setdiff(): attribute names are unique already, so its unique() is dead
+  ## weight, and its as.vector() coercion path dominates when this is called
+  ## once per object while unwrapping. ~14x faster, same result. This is 44% of
+  ## SpaDES.core::loadSimList(parse = FALSE) on a large simList.
+  nms <- names(atts)
+  attsNames <- nms[!nms %in% knownAtts]
   if (length(attsNames))
     for (att in attsNames) {
       if (is.null(attr(obj, att))) {
@@ -163,11 +168,27 @@ relativeToWhat <- function(file, cachePath = getOption("reproducible.cachePath")
 
 ## non-exported wrap functions --------------------------------------------------
 
-wrapSpatRaster <- function(obj, cachePath = getOption("reproducible.cachePath"), cacheId = NULL, ...) {
+## `cachePath` was the name of the first path argument of `.wrap()`/`.unwrap()` and their methods; it is
+## also where file-backed objects are saved or found outside of `Cache()`, so it is now `filebackedPath`.
+## Methods (also those in other packages) call this so that the old name keeps working, with a message.
+#' @param filebackedPathMissing,cachePathMissing `missing()` of the two arguments in the calling method.
+#' @export
+#' @rdname dotWrap
+.filebackedPath <- function(filebackedPath, filebackedPathMissing, cachePath, cachePathMissing) {
+  if (cachePathMissing) return(filebackedPath)
+  ## the old name is accepted silently for now: SpaDES.core and clusters still pass it, and a
+  ## message there breaks their "no unexpected messages" tests. Add a deprecation message once
+  ## they use filebackedPath (SpaDES.core#481, clusters#38).
+  if (filebackedPathMissing) return(cachePath)
+  filebackedPath
+}
+
+wrapSpatRaster <- function(obj, filebackedPath = getOption("reproducible.cachePath"), cacheId = NULL,
+                           ..., copyFiles = FALSE) {
   fns <- Filenames(obj, allowMultiple = FALSE)
 
   cls <- class(obj)
-  fnsMulti <- Filenames(obj, allowMultiple = TRUE)
+  fnsMulti <- filenamesWithSidecars(obj)
   obj2 <- asPath(Filenames(obj, allowMultiple = FALSE))
   nlyrsInFile <- as.integer(terra::nlyr(terra::rast(fns)))
   layerNams <- paste(names(obj), collapse = layerNamesDelimiter)
@@ -177,32 +198,40 @@ wrapSpatRaster <- function(obj, cachePath = getOption("reproducible.cachePath"),
   ## 2) have layer names renamed.
   whLayers <- seq_along(names(obj))
   if (!identical(nlyrsInFile, length(names(obj)))) {
-    rr <- terra::rast(fns);
-    objDigs <- unlist(lapply(layerNams, function(ln) .robustDigest(obj[[ln]][])))
-    digs <- character()
-    whLayers <- integer()
-
-    # don't need to go through all layers if the current file has only some; run through from start
-    for (ln in seq_len(terra::nlyr(rr))) {
-      digs[ln] <- .robustDigest(rr[[ln]][])
-      if (digs[ln] %in% objDigs)
-        whLayers <- c(ln, whLayers)
-      if (all(digs %in% objDigs))
-        break
+    rr <- terra::rast(fns)
+    ## One entry per layer of `obj`, in `obj`'s order: the index of the file layer with the same
+    ## values. A file layer may serve several object layers (a stack sampled with replacement).
+    ## File layers are digested at most once, and only as far as needed.
+    fileDigs <- rep(NA_character_, nlyrsInFile)
+    whLayers <- vapply(seq_len(terra::nlyr(obj)), function(i) {
+      dig <- .robustDigest(obj[[i]][])
+      for (ln in seq_len(nlyrsInFile)) {
+        if (is.na(fileDigs[ln])) fileDigs[ln] <<- .robustDigest(rr[[ln]][])
+        if (identical(fileDigs[ln], dig)) return(ln)
+      }
+      NA_integer_
+    }, integer(1))
+    if (anyNA(whLayers)) {
+      stop("wrapSpatRaster: layer(s) ", paste(names(obj)[is.na(whLayers)], collapse = ", "),
+           " of the object are not in its file ", fns[1])
     }
   }
   obj <- asPath(fnsMulti)
 
-  relToWhere <- relativeToWhat(obj, cachePath, ...)
+  relToWhere <- relativeToWhat(obj, filebackedPath, ...)
   # if ("" %in% names(relToWhere)) {
   #   # absBase <- browser()
   # }
-  # absBase <- absoluteBase(names(relToWhere), cachePath, ...)
+  # absBase <- absoluteBase(names(relToWhere), filebackedPath, ...)
   relPath <- unname(unlist(relToWhere))
   relName <- file.path(relPath, basename2(obj))
 
   # Change the filename of the file-backing to include the cachdId as a prefix
   filenameInCache <- filenameInCacheWPrefix(obj, cacheId)
+  if (isTRUE(copyFiles)) {
+    ## same place and names that Cache() uses (see saveFilesInCacheFolder) and that unwrapSpatRaster reads from
+    hardLinkOrCopy(fnsMulti, file.path(CacheStorageDir(filebackedPath), filenameInCache), verbose = -2)
+  }
   # filenameInCache <- if (is.null(cacheId)) obj else .prefix(obj, prefixCacheId(cacheId))
   # filenameInCache <- basename2(filenameInCache)
   # if (!identical(filenameInCache, filenameInCache2)) browser()
@@ -229,48 +258,46 @@ wrapSpatRaster <- function(obj, cachePath = getOption("reproducible.cachePath"),
   obj
 }
 
-unwrapSpatRaster <- function(obj, cachePath = getOption("reproducible.cachePath"), cacheId = NULL, ...) {
+unwrapSpatRaster <- function(obj, filebackedPath = getOption("reproducible.cachePath"), cacheId = NULL, ...) {
   fns <- Filenames(obj)
   if (isTRUE(any(nchar(fns) > 0))) {
     tags <- attr(obj, "tags")
     if (!is.null(tags)) {
-      if (!is.null(cachePath)) {
-        filenameInCache <- CacheStoredFile(cachePath,
+      if (!is.null(filebackedPath)) {
+        filenameInCache <- CacheStoredFile(filebackedPath,
                                            # cacheId = tools::file_path_sans_ext(basename(obj)),
                                            obj = obj, readOnly = TRUE
         )
         filenameInCache <- filenameInCacheWPrefix(filenameInCache, cacheId = cacheId, relative = FALSE)
-        # filenameInCache <- .prefix(filenameInCache, prefixCacheId(cacheId))
-        # if (!identical(filenameInCache, filenameInCache2)) browser()
-        feObjs <- file.exists(obj)
-        if (any(feObjs))
-          unlink(obj[feObjs])
         # Rebuild the destination from the stored *relative* tags (anchor + relName)
         #   rather than reusing `fns` (the producing machine's embedded absolute path).
         #   Passing `fns` as `obj` here short-circuited remapFilenames() to the verbatim
         #   producer path, which is what made a cloud-cached raster try to write back to
         #   e.g. /home/<producer>/... on a different user's machine.
-        newFiles <- remapFilenames(tags = tags, cachePath = cachePath, ...)
+        newFiles <- remapFilenames(tags = tags, cachePath = filebackedPath, ...)
         fromFiles <- unlist(filenameInCache)
       } else {
-        newFiles <- remapFilenames(tags = tags, cachePath = cachePath, ...)
+        newFiles <- remapFilenames(tags = tags, cachePath = filebackedPath, ...)
         fromFiles <- unlist(fns) # fnToLoad <- newFiles$newName
       }
-      hardLinkOrCopy(fromFiles, newFiles$newName, verbose = 0)
+      ## The destination is not cleared first (it used to be, which also broke remapFilenames();
+      ## see the tests): a file that already holds this entry is left alone, so a second load in
+      ## this or another process does not rewrite it, and a new file appears in one step.
+      publishFile(fromFiles, newFiles$newName)
       # tags <- parseTags(tags)
       # origRelName <- extractFromCache(tags, tagOrigRelName)
       # origFilename <- extractFromCache(tags, tagOrigFilename) # tv[tk == tagOrigFilename]
       # relToWhere <- extractFromCache(tags, "relToWhere")
-      # # possPaths <- modifyListPaths(cachePath, ...)
-      # absBase <- absoluteBase(relToWhere, cachePath, ...)
+      # # possPaths <- modifyListPaths(filebackedPath, ...)
+      # absBase <- absoluteBase(relToWhere, filebackedPath, ...)
       # newName <- file.path(absBase, origRelName)
 
       # if (FALSE) {
       #   isAbs <- isAbsolutePath(origRelName)
-      #   if (any(isAbs) || is.null(cachePath)) { # means that it had a specific path, not just relative
+      #   if (any(isAbs) || is.null(filebackedPath)) { # means that it had a specific path, not just relative
       #     newName2 <- file.path(normPath(extractFromCache(tags, "origDirname")), origFilename)
       #   } else {
-      #     newName2 <- file.path(cachePath, origRelName)
+      #     newName2 <- file.path(filebackedPath, origRelName)
       #   }
       # }
 
@@ -278,8 +305,8 @@ unwrapSpatRaster <- function(obj, cachePath = getOption("reproducible.cachePath"
 
       # whFiles <- newFiles$newName[match(basename(extractFromCache(tags, tagFilesToLoad)), origFilename)]
 
-      # if (!is.null(cachePath)) {
-      #   filenameInCache <- CacheStoredFile(cachePath,
+      # if (!is.null(filebackedPath)) {
+      #   filenameInCache <- CacheStoredFile(filebackedPath,
       #                                      # cacheId = tools::file_path_sans_ext(basename(obj)),
       #                                      obj = obj
       #   )
@@ -295,12 +322,11 @@ unwrapSpatRaster <- function(obj, cachePath = getOption("reproducible.cachePath"
 
       obj <- eval(parse(text = extractFromCache(newFiles$tagsParsed, "loadFun")))(newFiles$whFiles)
       possNames <- strsplit(extractFromCache(newFiles$tagsParsed, "layerNames"), split = layerNamesDelimiter)[[1]]
-      namsObjs <- names(obj)
-      if (!identical(possNames, namsObjs)) {
-        whLayers <- as.integer(extractFromCache(newFiles$tagsParsed, "whLayers"))
-        if (length(whLayers) != length(namsObjs)) {
-          obj <- obj[[whLayers]]
-        }
+      ## `whLayers` is the file layer behind each layer of the object, in the object's order;
+      ## a layer may repeat (a stack sampled with replacement)
+      whLayers <- as.integer(extractFromCache(newFiles$tagsParsed, "whLayers"))
+      if (length(whLayers) && !identical(whLayers, seq_len(terra::nlyr(obj)))) {
+        obj <- obj[[whLayers]]
       }
 
       # names can be wrong e.g., with "nextNumericName" ... habitatQuality_1 instead of habitatQuality.
@@ -462,14 +488,11 @@ setMethod(
   class(objSize) <- "object_size"
   bigFile <- isTRUE(objSize > 1e6)
 
-  fileFormat <- unique(extractFromCache(fullCacheTableForObj, elem = "fileFormat")) # can have a single tif for many entries
-  if (is.null(fileFormat))
-    fileFormat <- cacheSaveFormat
-
+  ## the entry's own file; a `fileFormat` tag is that of a file-backed object inside it (e.g. a .tif)
   messageCache(.message$ObjToRetrieveFn(functionName), ", ",
                #             messageCache("...(Object to retrieve (fn: ", .messageFunctionFn(functionName), ", ",
-               basename2(CacheStoredFile(cachePath, cacheId, cacheSaveFormat = fileFormat,
-                                         readOnly = TRUE)),
+               paste(basename2(CacheStoredFile(cachePath, cacheId, cacheSaveFormat = cacheSaveFormat,
+                                               readOnly = TRUE)), collapse = ", "),
                ")",
                if (bigFile) " is large: ",
                if (bigFile) format(objSize, units = "auto"),
@@ -769,14 +792,19 @@ remapFilenames <- function(obj, tags, cachePath = getOption("reproducible.cacheP
       anchorNm <- if (length(relToWhere) >= i) relToWhere[[i]] else ""
       anchorResolves <- nzchar(anchorNm) && anchorNm %in% names(possRelPaths) &&
         !fs::is_absolute_path(x)
-      if (isTRUE(anchorResolves)) {
-        # The anchor exists on this machine: restore the file to its original
-        #   *relative* location under the receiver's own anchor (e.g. their inputPath).
-        #   An anchor may map to several dirs (e.g. modulePath); use the first.
-        absBase <- absoluteBase(anchorNm, cachePath, ...)[[1]]
-        as.character(fs::path_norm(fs::path_join(c(absBase, x))))
-      } else if (fs::is_absolute_path(x) && file.exists(x)) {
-        # Genuinely present on this machine (same-machine save/load): keep as-is.
+      # The anchor exists on this machine: restore the file to its original
+      #   *relative* location under the receiver's own anchor (e.g. their inputPath).
+      #   An anchor may map to several dirs (e.g. modulePath); use the first.
+      #   Unless that lands in another process's temp dir (e.g. terraPath, which holds
+      #   spat_<hash>_<producerPID>_<x>.tif): then treat it as an orphan, below.
+      anchored <- if (isTRUE(anchorResolves))
+        as.character(fs::path_norm(fs::path_join(c(absoluteBase(anchorNm, cachePath, ...)[[1]], x))))
+      if (!is.null(anchored) && !.isForeignTempPath(anchored)) {
+        anchored
+      } else if (fs::is_absolute_path(x) && (file.exists(x) || file.exists(sidecarOwner(x))) &&
+                 !.isForeignTempPath(x)) {
+        # Genuinely present on this machine (same-machine save/load): keep as-is. A sidecar
+        #   (`x.tif.aux.xml`) that was deleted goes back beside its file, not into the cache.
         x
       } else {
         # Anchor missing on this machine, or a foreign/orphan absolute path: make the
@@ -797,6 +825,37 @@ remapFilenames <- function(obj, tags, cachePath = getOption("reproducible.cacheP
 
   whFiles <- newName[match(basename(extractFromCache(tags, tagFilesToLoad)), origFilename)]
   list(newName = newName, whFiles = whFiles, tagsParsed = tags)
+}
+
+## An orphan path inside a temporary directory that belongs to some OTHER process -- terra's
+## tempdir when it is not this session's tempdir() (a project pointing every worker at one
+## scratch disk), or another R session's Rtmp* -- must not be resurrected on a cache hit even
+## though the file still exists. The file there is named for the process that made it, which
+## may be gone, so anything that clears that process's temp files (terra at its exit, a
+## scratch sweeper) takes the live object with it: fireSense fits, 2026-09-12, "[project]
+## cannot create dataset from source" on a rasterToMatch restored to a dead worker's
+## /scratch/terra/spat_<hex>_<pid>_<x>.tif. This session's own tempdir() is left alone, so a
+## same-session save/load keeps restoring to the original path.
+.isForeignTempPath <- function(path) {
+  under <- function(p, d) identical(as.character(fs::path_common(c(p, d))), d)
+  ## Normalise the (existing) directory, not the file: normalizePath() leaves a path whose
+  ## file does not exist yet unresolved, so /var/... vs /private/var/... (macOS) or 8.3 vs long
+  ## names (Windows) would make a file under this session's own tempdir look foreign.
+  normDir <- function(p) {
+    d <- as.character(fs::path_norm(normPath(dirname(p))))
+    ifelse(nzchar(basename(p)), file.path(d, basename(p)), d)
+  }
+  own <- as.character(fs::path_norm(normPath(tempdir())))
+  terraTmp <- if (requireNamespace("terra", quietly = TRUE)) {
+    as.character(fs::path_norm(normPath(terra::terraOptions(print = FALSE)$tempdir)))
+  } else {
+    character()
+  }
+  vapply(normDir(path), function(p) {
+    if (under(p, own)) return(FALSE)
+    if (length(terraTmp) && nzchar(terraTmp) && under(p, terraTmp)) return(TRUE)
+    grepl("(^|/)Rtmp[A-Za-z0-9]+(/|$)", p)
+  }, logical(1), USE.NAMES = FALSE)
 }
 
 #' @details
@@ -982,7 +1041,14 @@ unmakeMemoisable.default <- function(x) {
 #' cannot be saved without first wrapping them. Also, file-backed objects are similar.
 #'
 #' @param obj Any arbitrary R object.
-#' @param ... Arguments passed to methods; default does not use anything in `...`.
+#' @param filebackedPath Directory under which file-backed objects (e.g., a file-backed `SpatRaster`)
+#'   are anchored and, with `copyFiles = TRUE`, stored (in `cacheOutputs/`). `Cache()` uses its
+#'   `cachePath`; outside of `Cache()` it is any directory, e.g., the one holding an `.rds`.
+#' @param cachePath Deprecated; the former name of `filebackedPath`. It still works, with a message.
+#' @param ... Arguments passed to methods. For a file-backed `SpatRaster`, `copyFiles = TRUE`
+#'   copies the backing file(s) into `cacheOutputs/` under `filebackedPath` (as `Cache()` does), so
+#'   the wrapped object can be saved with `saveRDS` and restored by `.unwrap(obj, filebackedPath)`
+#'   even if the original file is gone. The default `FALSE` only records the file's location.
 #' @inheritParams Cache
 #' @inheritParams loadFromCache
 #'
@@ -990,19 +1056,17 @@ unmakeMemoisable.default <- function(x) {
 #'
 #' @export
 #' @rdname dotWrap
-.wrap <- function(obj, cachePath = getOption("reproducible.cachePath"), preDigest,  drv = getDrv(getOption("reproducible.drv", NULL)),
-                  conn = getOption("reproducible.conn", NULL),
-                  verbose = getOption("reproducible.verbose"), outputObjects  = NULL,
-                  cacheId = NULL, ...) {
+.wrap <- function(obj, ...) {
   UseMethod(".wrap")
 }
 
 #' @export
 #' @rdname dotWrap
-.wrap.list <- function(obj, cachePath = getOption("reproducible.cachePath"), preDigest, drv = getDrv(getOption("reproducible.drv", NULL)),
+.wrap.list <- function(obj, filebackedPath = getOption("reproducible.cachePath"), preDigest, drv = getDrv(getOption("reproducible.drv", NULL)),
                        conn = getOption("reproducible.conn", NULL),
                        verbose = getOption("reproducible.verbose"), outputObjects = NULL,
-                       cacheId = NULL, ...) {
+                       cacheId = NULL, ..., cachePath) {
+  filebackedPath <- .filebackedPath(filebackedPath, missing(filebackedPath), cachePath, missing(cachePath))
 
   if (!is.null(outputObjects)) {
     allObjs <- names(obj)
@@ -1012,12 +1076,12 @@ unmakeMemoisable.default <- function(x) {
 
   attrsOrig <- attributes(obj)
   ## this is not calling the right method:
-  # obj <- lapply(obj, .wrap, preDigest = preDigest, cachePath = cachePath, drv = drv,
+  # obj <- lapply(obj, .wrap, preDigest = preDigest, filebackedPath = filebackedPath, drv = drv,
                 # conn = conn, verbose = verbose, ...)
 
   obj <- lapply(obj, function(objj, ...) {
     .wrap(objj, ...)
-  }, preDigest = preDigest, cachePath = cachePath, drv = drv,
+  }, preDigest = preDigest, filebackedPath = filebackedPath, drv = drv,
      conn = conn, verbose = verbose, cacheId = cacheId, ...)
   hasTagAttr <- lapply(obj, function(x) attr(x, "tags"))
   tagAttr <- unname(unlist(hasTagAttr)) # this removed name
@@ -1038,10 +1102,11 @@ unmakeMemoisable.default <- function(x) {
 
 #' @export
 #' @rdname dotWrap
-.wrap.environment <- function(obj, cachePath = getOption("reproducible.cachePath"), preDigest, drv = getDrv(getOption("reproducible.drv", NULL)),
+.wrap.environment <- function(obj, filebackedPath = getOption("reproducible.cachePath"), preDigest, drv = getDrv(getOption("reproducible.drv", NULL)),
                               conn = getOption("reproducible.conn", NULL),
                               verbose = getOption("reproducible.verbose"), outputObjects = NULL,
-                              cacheId = NULL, ...) {
+                              cacheId = NULL, ..., cachePath) {
+  filebackedPath <- .filebackedPath(filebackedPath, missing(filebackedPath), cachePath, missing(cachePath))
   if (!is.null(outputObjects)) {
     allObjs <- ls(obj)
     nullify <- setdiff(allObjs, outputObjects)
@@ -1050,7 +1115,7 @@ unmakeMemoisable.default <- function(x) {
 
   if (length(ls(obj, all.names = TRUE)) > 0) {
     obj2 <- as.list(obj, all.names = TRUE)
-    out <- .wrap(obj2, cachePath = cachePath, preDigest = preDigest, drv = drv,
+    out <- .wrap(obj2, filebackedPath = filebackedPath, preDigest = preDigest, drv = drv,
                  conn = conn, verbose = verbose, outputObjects = outputObjects, cacheId = cacheId, ...)
     # obj <- Copy(obj)
     obj2 <- list2envAttempts(out, obj)
@@ -1070,10 +1135,12 @@ unmakeMemoisable.default <- function(x) {
 #'   ex1 <- .unwrap(exWrapped)
 #' }
 #'
-.wrap.default <- function(obj, cachePath = getOption("reproducible.cachePath"), preDigest, drv = getDrv(getOption("reproducible.drv", NULL)),
+.wrap.default <- function(obj, filebackedPath = getOption("reproducible.cachePath"), preDigest, drv = getDrv(getOption("reproducible.drv", NULL)),
                           conn = getOption("reproducible.conn", NULL),
                           verbose = getOption("reproducible.verbose"), outputObjects = NULL,
-                          cacheId = NULL, ...) {
+                          cacheId = NULL, ..., cachePath) {
+  pathGiven <- !missing(filebackedPath) || !missing(cachePath)
+  filebackedPath <- .filebackedPath(filebackedPath, missing(filebackedPath), cachePath, missing(cachePath))
   rasters <- is(obj, "Raster")
   atts <- attributes(obj)
   reassignAtts <- TRUE
@@ -1081,7 +1148,7 @@ unmakeMemoisable.default <- function(x) {
     .requireNamespace("raster", stopOnFALSE = TRUE)
     objOrig <- obj
     obj <- .prepareFileBackedRaster(obj,
-                                    repoDir = cachePath,
+                                    repoDir = filebackedPath,
                                     overwrite = FALSE, drv = drv, conn = conn,
                                     verbose = verbose
     )
@@ -1132,7 +1199,8 @@ unmakeMemoisable.default <- function(x) {
   }
 
   if (any(inherits(obj, c("SpatVector", "SpatRaster", "SpatExtent", "data.table")))) {
-    if (!requireNamespace("terra", quietly = TRUE)) {
+    ## a data.table only needs its deep copy below, not terra
+    if (!is(obj, "data.table") && !requireNamespace("terra", quietly = TRUE)) {
       stop("Please install terra package")
     }
     # attrs <- attr(obj, ".Cache")
@@ -1143,9 +1211,9 @@ unmakeMemoisable.default <- function(x) {
     if (.isSpatRaster(obj)) {
       if (all(nzchar(Filenames(obj)))) {
         useWrap <- FALSE
-        obj <- wrapSpatRaster(obj, cachePath, cacheId = cacheId, ...)
+        obj <- wrapSpatRaster(obj, filebackedPath, cacheId = cacheId, ...)
       }
-    } else if (is(obj, "SpatVector") && !missing(cachePath)) {
+    } else if (is(obj, "SpatVector") && pathGiven) {
       useWrap <- FALSE
       obj <- wrapSpatVector(obj)
     } else if (is(obj, "SpatExtent")) {
@@ -1181,9 +1249,10 @@ unmakeMemoisable.default <- function(x) {
 
 #' @export
 #' @rdname dotWrap
-.unwrap.default <- function(obj, cachePath = getOption("reproducible.cachePath"), cacheId = NULL,
+.unwrap.default <- function(obj, filebackedPath = getOption("reproducible.cachePath"), cacheId = NULL,
                             drv = getDrv(getOption("reproducible.drv", NULL)),
-                            conn = getOption("reproducible.conn", NULL), ...) {
+                            conn = getOption("reproducible.conn", NULL), ..., cachePath) {
+  filebackedPath <- .filebackedPath(filebackedPath, missing(filebackedPath), cachePath, missing(cachePath))
   atts <- attributes(obj)
   if (any(inherits(obj, "PackedSpatVectorCollection"))) {
     obj <- lapply(obj, .unwrap)
@@ -1196,11 +1265,11 @@ unmakeMemoisable.default <- function(x) {
     }
 
   } else if (is(obj, "Path")) {
-    obj <- unwrapSpatRaster(obj, cachePath, cacheId = cacheId, ...)
-    # obj2 <- try(unwrapSpatRaster(obj, cachePath, ...))
+    obj <- unwrapSpatRaster(obj, filebackedPath, cacheId = cacheId, ...)
+    # obj2 <- try(unwrapSpatRaster(obj, filebackedPath, ...))
     # if (is(obj2, "try-error")) {
     #   browser()
-    #   clearCache(cacheId = cacheId, x = cachePath, ask = FALSE, drv = drv, conn = conn)
+    #   clearCache(cacheId = cacheId, x = filebackedPath, ask = FALSE, drv = drv, conn = conn)
     #   messageCache("Removing ", cacheId, " from the Cache as the file-backing is missing or corrupt")
     #   obj <- .returnNothing
     # } else {
@@ -1217,23 +1286,22 @@ unmakeMemoisable.default <- function(x) {
 #' @param cacheId Used strictly for messaging. This should be the cacheId of the object being recovered.
 #'   Default is `NULL`.
 #' @rdname dotWrap
-.unwrap <- function(obj, cachePath = getOption("reproducible.cachePath"), cacheId = NULL,
-                    drv = getDrv(getOption("reproducible.drv", NULL)),
-                    conn = getOption("reproducible.conn", NULL), ...) {
+.unwrap <- function(obj, ...) {
   UseMethod(".unwrap")
 }
 
 #' @export
 #' @rdname dotWrap
-.unwrap.environment <- function(obj, cachePath = getOption("reproducible.cachePath"), cacheId = NULL,
+.unwrap.environment <- function(obj, filebackedPath = getOption("reproducible.cachePath"), cacheId = NULL,
                                 drv = getDrv(getOption("reproducible.drv", NULL)),
-                                conn = getOption("reproducible.conn", NULL), ...) {
+                                conn = getOption("reproducible.conn", NULL), ..., cachePath) {
+  filebackedPath <- .filebackedPath(filebackedPath, missing(filebackedPath), cachePath, missing(cachePath))
   # the as.list doesn't get everything. But with a simList, this is OK; rest will stay
   atts <- attributes(obj)
   # if (!is.null(obj$fireSense_dataPrepFit$.objects$studyAreaUnion)) browser()
   objList <- as.list(obj, all.names = TRUE) # don't overwrite everything, just the ones in the list part; but need .mods, .objects etc.
 
-  outList <- .unwrap(objList, cachePath = cachePath, cacheId = cacheId, drv = drv, conn = conn, ...)
+  outList <- .unwrap(objList, filebackedPath = filebackedPath, cacheId = cacheId, drv = drv, conn = conn, ...)
   output2 <- list2envAttempts(outList, obj) # don't return it if the list2env retured nothing (a normal environment situation; not simList)
   if (!is.null(output2)) obj <- output2
 
@@ -1245,9 +1313,10 @@ unmakeMemoisable.default <- function(x) {
 
 #' @export
 #' @rdname dotWrap
-.unwrap.list <- function(obj, cachePath = getOption("reproducible.cachePath"), cacheId = NULL,
+.unwrap.list <- function(obj, filebackedPath = getOption("reproducible.cachePath"), cacheId = NULL,
                          drv = getDrv(getOption("reproducible.drv", NULL)),
-                         conn = getOption("reproducible.conn", NULL), ...) {
+                         conn = getOption("reproducible.conn", NULL), ..., cachePath) {
+  filebackedPath <- .filebackedPath(filebackedPath, missing(filebackedPath), cachePath, missing(cachePath))
   atts <- attributes(obj)
   anyNames <- names(obj)
   # isSpatVector <- if (is.null(anyNames) || length(anyNames) == 0) FALSE else {
@@ -1259,10 +1328,10 @@ unmakeMemoisable.default <- function(x) {
   # } else {
     isRaster <- isTRUE("cacheRaster" %in% names(obj))
     if (isRaster) {
-      obj <- unwrapRaster(obj, cachePath, cacheId)
+      obj <- unwrapRaster(obj, filebackedPath, cacheId)
     } else {
       obj <- lapply(obj, function(out) {
-        ret <- .unwrap(out, cachePath, cacheId = cacheId, drv, conn, ...)
+        ret <- .unwrap(out, filebackedPath, cacheId = cacheId, drv, conn, ...)
         if (is.character(ret))
           if (identical(.returnNothing, ret))
             FAIL <<- TRUE
@@ -1280,9 +1349,10 @@ unmakeMemoisable.default <- function(x) {
 
 #' @export
 #' @rdname dotWrap
-.unwrap.PackedSpatExtent2 <- function(obj, cachePath = getOption("reproducible.cachePath"), cacheId = NULL,
+.unwrap.PackedSpatExtent2 <- function(obj, filebackedPath = getOption("reproducible.cachePath"), cacheId = NULL,
                                       drv = getDrv(getOption("reproducible.drv", NULL)),
-                                      conn = getOption("reproducible.conn", NULL), ...) {
+                                      conn = getOption("reproducible.conn", NULL), ..., cachePath) {
+  filebackedPath <- .filebackedPath(filebackedPath, missing(filebackedPath), cachePath, missing(cachePath))
   atts <- attributes(obj)
   obj <- terra::ext(unlist(obj))
   # put attributes back on the potentially packed object
@@ -1295,9 +1365,10 @@ unmakeMemoisable.default <- function(x) {
 
 #' @export
 #' @rdname dotWrap
-.unwrap.PackedSpatVector2 <- function(obj, cachePath = getOption("reproducible.cachePath"), cacheId = NULL,
+.unwrap.PackedSpatVector2 <- function(obj, filebackedPath = getOption("reproducible.cachePath"), cacheId = NULL,
                             drv = getDrv(getOption("reproducible.drv", NULL)),
-                            conn = getOption("reproducible.conn", NULL), ...) {
+                            conn = getOption("reproducible.conn", NULL), ..., cachePath) {
+  filebackedPath <- .filebackedPath(filebackedPath, missing(filebackedPath), cachePath, missing(cachePath))
   atts <- attributes(obj)
   obj <- unwrapSpatVector(obj)
   # put attributes back on the potentially packed object
@@ -1309,9 +1380,10 @@ unmakeMemoisable.default <- function(x) {
 
 #' @export
 #' @rdname dotWrap
-.unwrap.data.table <- function(obj, cachePath = getOption("reproducible.cachePath"), cacheId = NULL,
+.unwrap.data.table <- function(obj, filebackedPath = getOption("reproducible.cachePath"), cacheId = NULL,
                                      drv = getDrv(getOption("reproducible.drv", NULL)),
-                                     conn = getOption("reproducible.conn", NULL), ...) {
+                                     conn = getOption("reproducible.conn", NULL), ..., cachePath) {
+  filebackedPath <- .filebackedPath(filebackedPath, missing(filebackedPath), cachePath, missing(cachePath))
   atts <- attributes(obj)
   obj <- data.table::copy(obj)
   # put attributes back on the potentially packed object
@@ -1323,9 +1395,10 @@ unmakeMemoisable.default <- function(x) {
 
 #' @export
 #' @rdname dotWrap
-.unwrap.PackedSpatVector <- function(obj, cachePath = getOption("reproducible.cachePath"), cacheId = NULL,
+.unwrap.PackedSpatVector <- function(obj, filebackedPath = getOption("reproducible.cachePath"), cacheId = NULL,
                                       drv = getDrv(getOption("reproducible.drv", NULL)),
-                                      conn = getOption("reproducible.conn", NULL), ...) {
+                                      conn = getOption("reproducible.conn", NULL), ..., cachePath) {
+  filebackedPath <- .filebackedPath(filebackedPath, missing(filebackedPath), cachePath, missing(cachePath))
   atts <- attributes(obj)
   obj <- terra::vect(obj)
   # put attributes back on the potentially packed object

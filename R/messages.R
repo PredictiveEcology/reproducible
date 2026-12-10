@@ -10,8 +10,28 @@
 
 .message$SkipDownload <- "Skipping download of url; local copy already exists and passes checksums"
 
+## prepInputsCOG(): the windowed read of a remote GeoTiff can't be done
+.message$cogFallbackTxt <- "downloading the whole file instead of reading only the area of `to`"
+.message$cogFallback <- function(why)
+  paste0("prepInputsCOG: ", why, "; ", .message$cogFallbackTxt)
+.message$cogNoOverlapTxt <- "does not overlap the remote raster"
+.message$cogNoOverlap <- function(url)
+  paste0("The area of `to` (or cropTo/maskTo) ", .message$cogNoOverlapTxt, ":\n", url)
+
 .message$stopNeedArchive <- function(archive)
   paste0("Please install.packages('archive') to extract files from \n", archive)
+
+## Each retry over `dontUses` drops an extraction tool, so the last attempt's error says only
+## that no tool was left (stopNeedArchive), whatever went wrong. Report every attempt's error,
+## the first (all tools available) first.
+.message$stopAllExtractAttempts <- function(archive, errs) {
+  tools <- vapply(dontUses[seq_along(errs)], function(d) {
+    if (is.null(d)) "with all tools" else paste("without", paste(d, collapse = " or "))
+  }, character(1))
+  keep <- !duplicated(errs)
+  paste0("Every attempt to read ", archive, " failed:\n",
+         paste0("  ", tools[keep], ": ", trimws(errs[keep]), collapse = "\n"))
+}
 
 ## Advice for installing an archive-extraction binary. Defined once: both the
 ## "7z has no RAR codec" and the "no 7z/unrar at all" paths offer it, and the
@@ -52,6 +72,12 @@
 
 .message$forkChildFailedHard <- function(n, what)
   paste0(n, " ", what, " could not be completed, even serially")
+
+.message$memfracTooLowTxt <- "terraOptions(memfrac) below 0.1 makes terra very slow"
+
+.message$memfracTooLow <- function(memfrac)
+  paste0(.message$memfracTooLowTxt, "; using memfrac = 0.1 for this call (it was ", memfrac,
+         "). To keep rasters out of memory, set terraOptions(memfrac = 0.1, todisk = TRUE).")
 
 .message$gadmFallbackTxt <- "could not retrieve GADM boundaries"
 
@@ -269,7 +295,7 @@ messageQuestion <- function(..., verboseLevel = 0, appendLF = TRUE) {
 .messageFunctionFn <- function(..., appendLF = TRUE, verbose = getOption("reproducible.verbose"),
                                verboseLevel = 1) {
   fn <- cliCol(getOption("reproducible.messageColourFunction"))
-  fn(...)
+  fn(paste0(..., collapse = " ")) # a vector (e.g., a multi-line format()) would repeat the whole message
 }
 
 #' @param colour Any colour that can be understood by `cli`
@@ -449,8 +475,11 @@ messageColoured <- function(..., colour = NULL, indent = NULL, hangingIndent = T
 .message$IndentDefault <- 1
 
 .message$FileLinkUsed <- function(ftL, fts, verbose) {
-  messageCache("  (A file with identical properties already exists in the Cache: ", basename(ftL), "; ")
-  messageCache("    The newly added (", basename(fts), ") is a file.link to that file)",
+  # one line per entry, not per file: an entry with many files (e.g., a list of rasters) linked all of them
+  more <- if (length(fts) > 1) paste0(" (and ", length(fts) - 1, " more)") else ""
+  messageCache("  (A file with identical properties already exists in the Cache: ", basename(ftL[1]), more,
+               "; the newly added ", basename(fts[1]), more,
+               if (nzchar(more)) " are file.links to those files)" else " is a file.link to that file)",
                verbose = verbose
   )
 }
@@ -483,11 +512,19 @@ messageColoured <- function(..., colour = NULL, indent = NULL, hangingIndent = T
 
 
 .message$useCacheIsFALSE <- function(nestLevel, functionName, useCache, verbose) {
+  ## With e.g. SpaDES.core's spades.useCache = "eventsOnly", every Cache() call is skipped
+  ## and this would print hundreds of times per run. Show it on the 1st skipped call and
+  ## every 50th after (one session-wide count, in .pkgEnv); verbose >= 2 shows every one.
+  n <- .pkgEnv$useCacheFALSECount <- .pkgEnv$useCacheFALSECount + 1L
+  every <- 50L
+  showAll <- isTRUE(verbose >= 2)
+  if (!showAll && (n - 1L) %% every != 0L) return(invisible())
   nestedLev <- max(0, as.numeric(nestLevel)) ## nestedLev >= 0
   spacing <- paste(collapse = "", rep("  ", nestedLev))
   messageCache(spacing, "useCache is ", useCache,
                "; skipping Cache on function ", functionName,
                if (nestedLev > -1) paste0(" (currently running nested Cache level ", nestedLev + 1, ")"),
+               if (!showAll) paste0(" (this message is shown once per ", every, " skipped calls)"),
                verbose = verbose
   )
 }
@@ -609,6 +646,10 @@ paddDFInitial <- function(outMess, rows = 1:2, .spaceTmpChar, colour) {
 
 .txtDownloadFailedFn <- function(pkg)
   paste0("Download failed; try rerunning after installing ", pkg, " package.")
+
+.txtBrowserChallenge <- paste0(
+  "The server requires a web browser (a Cloudflare browser check) and refuses ",
+  "scripted downloads; this cannot be fixed from R.")
 
 singularPlural <- function (singPlur, l, v) {
   if (!missing(l)) {

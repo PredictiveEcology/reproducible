@@ -9,7 +9,7 @@ name: R-CMD-check
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   R-CMD-check:
@@ -20,5 +20,6 @@ jobs:
         rspatial/geodata
       # Run \dontrun / \donttest examples the way CRAN's incoming checks do.
       check-args: 'c("--no-manual", "--as-cran", "--run-dontrun", "--run-donttest")'
-      # Keep the windows oldrel-2 (R 4.4) leg reproducible tested before migrating.
-      extra-config: '[{"config":{"os":"windows-latest","nosuggests":false,"r":"oldrel-2"}}]'
+      # Keep the windows oldrel-2 (R 4.4) leg reproducible tested before migrating, and check
+      # R 4.3, the R floor in DESCRIPTION (keep the two in step; ubuntu has binaries for it).
+      extra-config: '[{"config":{"os":"windows-latest","nosuggests":false,"r":"oldrel-2"}},{"config":{"os":"ubuntu-latest","nosuggests":false,"r":"4.3"}}]'

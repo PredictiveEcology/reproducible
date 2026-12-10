@@ -56,3 +56,17 @@ test_that(".dlRejectionProbeFile reads only the ASCII head; binary bodies are cl
 
   expect_identical(reproducible:::.dlRejectionProbeFile(tempfile()), "") # missing file
 })
+
+test_that(".dlUserAgent() sends a user-set user agent on every try, the default only on the first", {
+  def <- reproducible:::.defaultUserAgent
+  expect_identical(reproducibleOptions()[["reproducible.useragent"]], def)
+  withr::local_options(reproducible.useragent = def)
+  expect_identical(reproducible:::.dlUserAgent(1L), def)
+  expect_null(reproducible:::.dlUserAgent(2L))
+  expect_null(reproducible:::.dlUserAgent(3L)) # the download.file() fallback
+  browser <- "Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0"
+  withr::local_options(reproducible.useragent = browser)
+  for (i in 1:3) expect_identical(reproducible:::.dlUserAgent(i), browser)
+  withr::local_options(reproducible.useragent = NULL)
+  expect_null(reproducible:::.dlUserAgent(1L))
+})

@@ -202,7 +202,8 @@ test_that("test file-backed raster caching", {
     expect_equal(NROW(showCache(tmpCache)[!tagKey %in% .ignoreTagKeys()]), val1)
     clearCache(tmpCache, userTags = "something2", ask = FALSE)
     expect_equal(NROW(showCache(tmpCache)), 0)
-    expect_equal(NROW(dir(CacheStorageDir(tmpCache))), 0) # make sure the `.tif` file is also gone
+    left <- dir(CacheStorageDir(tmpCache))
+    expect_equal(sum(!endsWith(left, suffixLockFile())), 0) # make sure the `.tif` file is also gone; lock files stay
 
     aa <- Cache(randomPolyToDisk, tmpfile[1], cachePath = tmpCache, userTags = "something2")
     expect_equal(NROW(showCache(tmpCache)[!tagKey %in% .ignoreTagKeys()]), val1)
@@ -233,14 +234,22 @@ test_that("test file-backed raster caching", {
       sc <- showCache(tmpCache)
       origFile <- sc[tagKey == "origFilename"]$cacheId
       hasFilenameInCache <- NROW(sc[tagKey %in% tagFilenamesInCache])
-      ## On-disk file count is backend-dependent. Both backends write the object
-      ## .rds and the file-backed .tif (2 files). The flat-file backend ALSO
-      ## writes the tag store and the filename-tag file to disk, whereas useDBI()
-      ## keeps those in the SQLite DB -- so gate both flat-file-only files on
-      ## !useDBI(). (Previously `hasFilenameInCache` was added unconditionally,
-      ## over-counting by one under useDBI = TRUE.)
+      ## On-disk file count is backend-dependent. BOTH backends write the object
+      ## .rds, the file-backed .tif, and the per-key .lock -- the lock is taken for
+      ## both backends now, not only the flat-file one, so that two workers reaching
+      ## the same uncached key cannot both compute it. The flat-file backend ALSO
+      ## writes its tag store and that store's .tags.lock, whereas useDBI() keeps tags in the SQLite DB.
+      ##
+      ## The previous formula counted 2 for useDBI() and folded the lock into the
+      ## flat-file-only term as `hasFilenameInCache + 1L`, which happened to total
+      ## correctly while the lock existed on one backend only.
+      ## The .lock (both backends) and .tags.lock (flat-file) are deleted on release when filelock
+      ## can (reproducible.lockFileRemove; not on Windows), so they are counted only when kept.
+      locksKept <- !(isTRUE(getOption("reproducible.lockFileRemove", TRUE)) && .filelockCanRemove()) ||
+        identical(.Platform$OS.type, "windows")
       expect_true(length(dir(CacheStorageDir(tmpCache), pattern = origFile)) ==
-                    (2L + as.integer(!useDBI()) * (hasFilenameInCache + 1L) + 2L * savePreDigest))
+                    (2L + as.integer(!useDBI()) * hasFilenameInCache +
+                       as.integer(locksKept) * (1L + as.integer(!useDBI())) + 2L * savePreDigest))
       # expect_true(length(dir(CacheStorageDir(tmpCache), pattern = origFile)) == 1 + !useDBI())
     }
 
@@ -253,6 +262,14 @@ test_that("test file-backed raster caching", {
     # clearCache(x = tmpdir)
     clearCache(x = tmpdir)
     try(unlink(CacheDBFile(tmpdir)), silent = TRUE)
+    ## a server database keeps tmpdir's table when its file is removed; drop it, as movedCache() renames into it
+    dropServerTable <- function(cp) {
+      if (!useDBI() || grepl("SQLite", class(getDrv(getOption("reproducible.drv", NULL)))[1])) return()
+      connTmp <- dbConnectAll(getDrv(getOption("reproducible.drv")), cachePath = cp)
+      on.exit(DBI::dbDisconnect(connTmp))
+      DBI::dbRemoveTable(connTmp, CacheDBTableName(cp), fail_if_missing = FALSE)
+    }
+    dropServerTable(tmpdir)
     try(unlink(CacheStorageDir(tmpdir), recursive = TRUE), silent = TRUE)
     froms <- normPath(dir(tmpCache, recursive = TRUE, full.names = TRUE))
     checkPath(file.path(tmpdir, "rasters"), create = TRUE)
@@ -265,7 +282,8 @@ test_that("test file-backed raster caching", {
     # ._prepareOutputs_1 <<- ._prepareOutputs_2 <<- ._getFromRepo <<- 1
     # Will silently update the filename of the RasterLayer, and recover it
     type <- gsub("Connection", "", class(getOption("reproducible.conn")))
-    isSQLite <- cli::ansi_grepl(type, "NULL")
+    isSQLite <- cli::ansi_grepl(type, "NULL") &&
+      grepl("SQLite", class(getDrv(getOption("reproducible.drv", NULL)))[1]) # a drv may be set without a conn
     if (!isSQLite) {
       warn1 <- capture_warnings(movedCache(tmpdir, old = tmpCache))
     }
@@ -321,7 +339,7 @@ test_that("test file-backed raster caching", {
       to = gsub(normPath(tmpCache), normPath(tmpdir), froms)
     )
     if (!isSQLite) {
-      DBI::dbRemoveTable(conn, CacheDBTableName(tmpdir))
+      dropServerTable(tmpdir)
     }
     movedCache(tmpdir, tmpCache)
     out <- Cache(fn2, bbS, cachePath = tmpdir, userTags = "something2")
@@ -428,6 +446,31 @@ test_that("test file-backed raster caching", {
 
 
   # })
+})
+
+test_that("Cache keeps categories of a file-backed raster after its files are deleted", {
+  testInit("terra", tmpFileExt = c(".tif", ".tif"))
+  lev <- data.frame(ID = 1:3, cls = c("a", "b", "c"))
+  mkFile <- function(f) {
+    r <- terra::rast(nrows = 4, ncols = 4, vals = rep(1:3, length.out = 16))
+    levels(r) <- lev
+    terra::writeRaster(r, f, overwrite = TRUE)
+  }
+  for (f in tmpfile) {
+    a <- Cache(mkFile, f, cachePath = tmpdir)
+    expect_true(terra::is.factor(a))
+    # What the cloud upload predicts for the raster includes the sidecar
+    expect_true(any(endsWith(CacheStoredFile(tmpdir, "abc", "check", obj = a), ".tif.aux.xml")))
+    # Only the .aux.xml gone, then all files gone
+    for (del in list(paste0(f, ".aux.xml"), c(f, paste0(f, ".aux.xml")))) {
+      unlink(del)
+      b <- Cache(mkFile, f, cachePath = tmpdir)
+      expect_true(terra::is.factor(b))
+      expect_equal(terra::cats(b)[[1]]$cls, lev$cls)
+      # Restored sidecar sits beside the restored .tif, so terra reads it
+      expect_true(file.exists(paste0(Filenames(b, allowMultiple = FALSE), ".aux.xml")))
+    }
+  }
 })
 
 test_that("test memory backed raster robustDigest", {
@@ -990,6 +1033,21 @@ test_that("test .defaultUserTags", {
   expect_false(anyNewTags)
 })
 
+test_that("a new cache entry records the reproducible version that wrote it (#390)", {
+  testInit()
+  b <- Cache(rnorm, 1, cachePath = tmpCache)
+  sc <- showCache(tmpCache)
+  expect_identical(sc[tagKey == "reproducibleVersion", tagValue],
+                   as.character(getNamespaceVersion("reproducible")))
+})
+
+test_that("the version tag comes from the loaded namespace, not from libname", {
+  # under devtools::load_all(), libname is the folder holding the source, which may hold
+  # another copy of reproducible, or none
+  reproducible:::.onLoad(libname = tempfile(), pkgname = "reproducible")
+  expect_identical(.pkgEnv$reproducibleVersion, as.character(getNamespaceVersion("reproducible")))
+})
+
 test_that("test changing reproducible.cacheSaveFormat midstream", {
 
   formA <- c(.qs2Format, .rdsFormat, .qsFormat)
@@ -1092,7 +1150,8 @@ test_that("test file link with duplicate Cache", {
   expect_true(any(cli::ansi_grepl(.message$LoadedCacheResult(), mess1)))
   # There are intermittent "status 5" warnings on next line on Windows -- not relevant here
   warns <- capture_warnings({
-    out1 <- try(system2("du", paste0("\"", tmpCache, "\""), stdout = TRUE), silent = TRUE)
+    ## -s: the total only; per-folder lines (e.g. the small resultHashes index) would be compared too
+    out1 <- try(system2("du", c("-s", paste0("\"", tmpCache, "\"")), stdout = TRUE), silent = TRUE)
   })
   # out1 <- try(system2("du", tmpCache, stdout = TRUE), silent = TRUE)
   if (!is(out1, "try-error")) {
@@ -1114,7 +1173,7 @@ test_that("test file link with duplicate Cache", {
   })
   # Different inputs AND different output -- so no cache recovery and no file link
   expect_match(regexp = gsub("\\!", ".", .message$SavedTxt), mess2, all = FALSE)
-  out2 <- try(system2("du", tmpCache, stdout = TRUE), silent = TRUE)
+  out2 <- try(system2("du", c("-s", tmpCache), stdout = TRUE), silent = TRUE)
   if (!is(out2, "try-error")) {
     fs2 <- as.numeric(gsub("([[:digit:]]*).*", "\\1", out2))
     expect_true(all(fs1 * 1.5 < fs2)) # macos needed this to be smaller than 1.9; I think b/c mac uses 8kb block size
@@ -1700,6 +1759,14 @@ test_that("test useDBI TRUE <--> FALSE", {
   lapply(d, function(aa) expect_false(attr(aa, ".Cache")$newCache))
 })
 
+test_that("a file.link of a many-file entry is one message", {
+  testInit()
+  mess <- capture_messages(.message$FileLinkUsed(paste0("old_", 1:5, ".tif"), paste0("new_", 1:5, ".tif"), verbose = 1))
+  expect_length(mess, 1)
+  mess <- gsub("\\s+", " ", cli::ansi_strip(mess))
+  expect_true(grepl("old_1.tif (and 4 more); the newly added new_1.tif (and 4 more) are file.links", mess, fixed = TRUE))
+})
+
 test_that("terra files were creating file.link", {
   testInit("terra",
            tmpFileExt = c(".tif", ".tif"),
@@ -1993,6 +2060,19 @@ test_that("cacheId is same as calculated", {
   expect_equivalent(a, b)
 })
 
+test_that("a cacheId marked as already announced skips the 'passed to override' message", {
+  testInit()
+  withr::local_options(reproducible.cachePath = tmpCache)
+  a <- Cache(rnorm, 1)
+  cacheId <- "ca275879d5116967"
+  marked <- structure(cacheId, cacheIdAnnounced = TRUE)
+  mess <- cli::ansi_strip(capture_messages(Cache(rnorm, 1, cacheId = marked)))
+  expect_false(any(grepl("passed to override", mess)))
+  ## a user's plain cacheId still says so
+  mess <- cli::ansi_strip(capture_messages(Cache(rnorm, 1, cacheId = cacheId)))
+  expect_true(any(grepl("passed to override", mess)))
+})
+
 test_that("Cache with do.call and variables as list", {
   testInit()
 
@@ -2189,4 +2269,33 @@ test_that(".digest with empty and broken files", {
   expect_true(is.character(a))
   expect_true(length(a) == 1)
 
+})
+
+test_that("'Object to retrieve' is one message when the object is stored in more than one file", {
+  ## e.g., a raster's .tif and its .xml sidecar: one fileFormat tag per file
+  testInit(opts = list(reproducible.verbose = 2))
+  tags <- data.frame(cacheId = "abc", tagKey = c("fileFormat", "fileFormat", "file.size"),
+                     tagValue = c("tif", "xml", "100"))
+  mess <- capture_messages(.cacheMessageObjectToRetrieve("makeELFs", tags, cachePath = tmpCache,
+                                                         cacheId = "abc", verbose = 2))
+  mess <- paste(mess, collapse = " ")
+  expect_identical(lengths(regmatches(mess, gregexpr("Object to retrieve", mess))), 1L)
+  ## a vector functionName cannot repeat the message either
+  mess <- paste(capture_messages(.cacheMessage(1, c("a", "b"), fromMemoise = FALSE, verbose = 2)),
+                collapse = " ")
+  expect_identical(lengths(regmatches(mess, gregexpr("Loaded!", mess))), 1L)
+})
+
+test_that("'Object to retrieve' names the entry's own file, not a raster's .tif inside it", {
+  skip_if_not_installed("terra")
+  testInit("terra", opts = list(reproducible.verbose = 1))
+  tif <- file.path(tmpdir, "r.tif")
+  terra::writeRaster(terra::rast(nrows = 2, ncols = 2, vals = 1:4), tif)
+  f <- function(fn) list(r = terra::rast(fn))
+  Cache(f(tif), cachePath = tmpCache)
+  mess <- paste(capture_messages(Cache(f(tif), cachePath = tmpCache)), collapse = " ")
+  stored <- regmatches(mess, regexpr("Object to retrieve \\(fn: [^,]+, [^)]+\\)", mess))
+  expect_length(stored, 1)
+  expect_false(grepl("\\.tif\\)", stored))
+  expect_true(grepl("\\.(rds|qs2?)\\)", stored))
 })

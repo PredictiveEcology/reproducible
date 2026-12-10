@@ -9,7 +9,12 @@
 utils::globalVariables("arg")
 
 
-#' @param dryRun See [reproducibleOptions].
+#' @param dryRun Logical. If `TRUE`, digest the arguments and report on the
+#'   closest previous call, but neither evaluate `FUN` nor write anything.
+#'   Returns, invisibly, the element-by-element digest of the call that would
+#'   have run; pass it to [whyNoCacheHit()] to be told which element differs
+#'   from the closest previous call, before paying for the miss. See also
+#'   [reproducibleOptions].
 #'
 #' @include messages.R
 #' @export
@@ -45,7 +50,8 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
   validateUseCloud(useCloud)
 
   ## Lazy showCache async pre-populate, but ONLY when this call will actually
-  ## consume it. showSimilar=TRUE is the sole Cache() path that calls showCache()
+  ## consume it. showSimilar=TRUE is the only Cache() path that calls showCache() without a cacheId
+  ## in the multifile backend (the DBI backend also calls it in cache_Id_Identical())
   ## (which harvests + reaps the fork at showCacheEtc.R). With the default
   ## showSimilar=FALSE nothing ever harvests it, so an unconditional spawn leaks
   ## one background process per cachePath for the life of the session -- measured
@@ -100,16 +106,9 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
   if (is.null(cacheId) || is.na(cacheId)) {
     cacheChainDetails <- cacheChainingSetup(.cacheChaining, callList, omitArgs, verbose)
     toDigest <- doDigestPrepare(callList$new_call, cacheChainDetails$omitArgs, .cacheExtra)
-    keyFull <- try2(doDigest(toDigest, callList$.functionName, .objects,
-                            length, algo, quick, classOptions, times$CacheDigestStart,
-                            verbose = verbose))
-    if (is(keyFull, "try-error")) {
-      # This is the bit that indicates that one or more objects in the toDigest
-      #   are corrupted and can't be digested. So, it is the inputs to the
-      #   function that are corrupted: this can't self heal. Needs better user
-      #   error message to give help.
-      stopRcppError(toDigest, .objects, length, algo, quick, classOptions)
-    }
+    keyFull <- doDigest(toDigest, callList$.functionName, .objects,
+                        length, algo, quick, classOptions, times$CacheDigestStart,
+                        verbose = verbose)
     # update with cacheChain info
     keyFull <- cacheChainingStep(keyFull, callList, .cacheChaining, cacheChainDetails, cachePaths)
 
@@ -121,14 +120,24 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
 
   CacheDBFileCheckAndCreate(cachePaths[[1]], drv, conn, verbose = verbose) # checks that we are using multiDBfile backend
 
+  cloudAuth <- NULL
+  if (cloudWriteOrRead(useCloud)) {
+    cloudAuth <- .cloudAuth(cloudFolderID, verbose = verbose)
+    on.exit(.gdriveRestoreAuth(), add = TRUE)
+    if (identical(cloudAuth, "anon") && cloudWrite(useCloud)) {
+      messageCache("No Google Drive sign-in: reading the cloud folder as a public folder; ",
+                   "new entries are not uploaded (useCloud treated as 'pull')", verbose = verbose)
+      useCloud <- "pull"
+    }
+  }
   if (cloudWrite(useCloud)) {
     cloudFolderID <- checkAndMakeCloudFolderID(cloudFolderID, cachePaths[[1]], create = TRUE, verbose = verbose)
-    gdriveLs <- retry(quote(driveLs(cloudFolderID, keyFull$key, cachePath = cachePaths[[1]], verbose = verbose)))
+    gdriveLs <- driveLs(cloudFolderID, keyFull$key, cachePath = cachePaths[[1]], verbose = verbose)
   }
 
   if (missing(dryRun)) dryRun <- getOption("reproducible.cacheDryRun", FALSE)
 
-  if (cacheSaveFormat %in% c(.qsFormat))
+  if (isTRUE(cacheSaveFormat %in% c(.qsFormat)))
     cacheSaveFormat <- getOption("reproducible.qsFormat", .qs2Format)
 
   # Memoise and return if it is there #
@@ -144,11 +153,13 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
       .maybeRecordUrlForCache(callList, keyFull, cachePaths, drv, conn,
                               isHit = TRUE, .callingEnv = .callingEnv,
                               urlFrameId = .urlFrameId)
-      return(outputFromMemoise)
+      return(returnInClassOfInput(outputFromMemoise, callList$func_call, keyFull$key, cachePaths, verbose))
     }
 
-    # After memoising fail, try files; need to check Cache dir and set lockfile
-    locked <- lockFile(cachePaths[[1]], keyFull$key, verbose = verbose)
+    # After memoising fail, try files; need to check Cache dir and set lockfile.
+    # Readers of an existing entry share the lock, so many jobs load one entry at the same time;
+    # only a miss takes it exclusively (below), as it is the one that writes.
+    locked <- lockFile(cachePaths[[1]], keyFull$key, verbose = verbose, exclusive = FALSE)
 
     if (useDBI()) {
       connOrig <- conn
@@ -163,19 +174,34 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
     }
 
     # Check if keyFull$key is on disk and return if it is there
-    outputFromDisk <- check_and_get_cached_copy(keyFull, cachePaths, cache_file, callList$.functionName, callList$func,
-                                                useCache, useCloud, cloudFolderID, gdriveLs,
-                                                full_call = callList$new_call,
-                                                outputObjects = outputObjects,
-                                                cacheSaveFormat = cacheSaveFormat,
-                                                .cacheChaining = .cacheChaining,
-                                                drv, conn, verbose = verbose)
+    getFromDisk <- function()
+      check_and_get_cached_copy(keyFull, cachePaths, cache_file, callList$.functionName, callList$func,
+                                useCache, useCloud, cloudFolderID, gdriveLs,
+                                full_call = callList$new_call,
+                                outputObjects = outputObjects,
+                                cacheSaveFormat = cacheSaveFormat,
+                                .cacheChaining = .cacheChaining,
+                                drv, conn, verbose = verbose, readOnly = readOnly)
+    readOnly <- TRUE # under the shared lock nothing is written to the entry
+    outputFromDisk <- getFromDisk()
+    if (identical2(.returnNothing, outputFromDisk) || identical(.needsExclusive, outputFromDisk)) {
+      ## A miss, or a hit that must write (see loadFromDiskOrMemoise()): this call will write the
+      ## entry. A shared lock cannot be upgraded in place (two readers each waiting to
+      ## upgrade would wait for each other for ever), so release it, take the exclusive lock, and look again: another process may have written the entry meanwhile.
+      releaseLockFile(locked)
+      locked <- lockFile(cachePaths[[1]], keyFull$key, verbose = verbose)
+      readOnly <- FALSE
+      outputFromDisk <- getFromDisk()
+    }
 
     if (!identical2(.returnNothing, outputFromDisk)) {
+      ## The entry is loaded: free it for the next reader now. What follows only rewrites tags,
+      ## under the tag lock, as it does after a memoised hit, which never takes this lock.
+      releaseLockFile(locked)
       .maybeRecordUrlForCache(callList, keyFull, cachePaths, drv, conn,
                               isHit = TRUE, .callingEnv = .callingEnv,
                               urlFrameId = .urlFrameId)
-      return(outputFromDisk)
+      return(returnInClassOfInput(outputFromDisk, callList$func_call, keyFull$key, cachePaths, verbose))
     }
 
   }
@@ -183,8 +209,9 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
 
   cache_file <- CacheStoredFile(cachePaths[[1]], keyFull$key) # now we know it is not in Cache; use 1st cachePath
   if (cloudReadOnly(useCloud)) {# now that it is established it isn't in cache locally
-    cloudFolderID <- checkAndMakeCloudFolderID(cloudFolderID, cachePaths[[1]], create = TRUE, verbose = verbose)
-    gdriveLs <- retry(quote(driveLs(cloudFolderID, keyFull$key, cachePath = cachePaths[[1]], verbose = verbose)))
+    cloudFolderID <- checkAndMakeCloudFolderID(cloudFolderID, cachePaths[[1]],
+                                               create = !identical(cloudAuth, "anon"), verbose = verbose)
+    gdriveLs <- driveLs(cloudFolderID, keyFull$key, cachePath = cachePaths[[1]], verbose = verbose)
   }
 
   if (cloudWriteOrRead(useCloud) && isTRUE(any(keyInGdriveLs(keyFull$key, gdriveLs)))) {
@@ -201,7 +228,7 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
     .maybeRecordUrlForCache(callList, keyFull, cachePaths, drv, conn,
                             isHit = TRUE, .callingEnv = .callingEnv,
                             urlFrameId = .urlFrameId)
-    return(outputFromDisk)
+    return(returnInClassOfInput(outputFromDisk, callList$func_call, keyFull$key, cachePaths, verbose))
   } # Derive some metadata prior to evaluation so "showSimilar" can have something to compare with
 
   times$EvaluateStart <- Sys.time()
@@ -216,8 +243,17 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
                 # cacheSaveFormat = cacheSaveFormat,
                 drv = drv, conn = conn, verbose)
   }
+  ## Debugging aid for pipelines: stop at the first miss that had a close
+  ## previous call, and name the elements that differ. See ?whyNoCacheHit.
+  .maybeStopOnCacheMiss(getOption("reproducible.stopOnCacheMiss", FALSE),
+                        keyFull, callList$.functionName, metadata, cachePaths[[1]], verbose)
+
   if (isTRUE(dryRun))
-    return(invisible(NULL))
+    ## Return what the dry run computed rather than discarding it: the
+    ## element-by-element digest of the call that WOULD have run. Pass it to
+    ## whyNoCacheHit() to learn which element differs from the closest previous
+    ## call, without paying for the miss first.
+    return(invisible(.cacheDryRunResult(keyFull, callList$.functionName, metadata, cachePaths[[1]])))
 
   # ## evaluate the call ## #
   outputFromEvaluate <- evalTheFunAndAddChanged(callList = callList, keyFull = keyFull,
@@ -233,7 +269,8 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
   # update metadata with other elements including elapsedTime for evaluation
   metadata <- metadata_define_postEval(metadata, keyFull$key, outputFromEvaluate,
                                        userTags, .objects, length, algo, quick,
-                                       classOptions, elapsedTimeFUN)
+                                       classOptions, elapsedTimeFUN,
+                                       inputVectorClass = .inputVectorClass(callList$func_call))
 
   outputFromEvaluate <- doSaveToCache(outputFromEvaluate, metadata, cachePaths, callList = callList, # callList$func,
                                       .objects, length, algo, quick, classOptions,
@@ -251,6 +288,9 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
   .maybeRecordUrlForCache(callList, keyFull, cachePaths, drv, conn,
                           isHit = FALSE, .callingEnv = .callingEnv,
                           urlFrameId = .urlFrameId)
+  ## Anything holding a snapshot of the repository (see .fnRowsCached) must know
+  ## that it is now out of date.
+  .pkgEnv[["cacheWrites"]] <- (if (is.null(.pkgEnv[["cacheWrites"]])) 0L else .pkgEnv[["cacheWrites"]]) + 1L
   if (getOption("reproducible.savePreDigest", FALSE)) {
     keyFullPreDigest <- keyFull
     keyFullPreDigest$key <- paste0(.txtPreDigest, "_", keyFullPreDigest$key)
@@ -284,13 +324,21 @@ cache2 <- Cache
 
 
 .returnNothing <- ".nothing"
+.needsExclusive <- ".needsExclusive"
 
 
 skipCache <- function(FUN, ..., usesDots, functionName, useCache, verbose, .callingEnv) {
   .message$useCacheIsFALSE(.pkgEnv$.reproEnv2$nestLevel - 1, # original Cache counted differently; use -1 here
                            functionName = functionName, useCache = useCache, verbose = verbose)
   if (isTRUE(usesDots)) {
-    FUN(...)
+    ## `usesDots` says Cache() received arguments beyond its own formals. That is the
+    ## Cache(fn, args...) form -- but it is also what any argument Cache() does not have
+    ## (e.g. `.omitArgs = ` for `omitArgs = `) turns on for the Cache(fn(args)) and
+    ## fn(args) |> Cache() forms, where `FUN` is already the call's VALUE. Calling that value
+    ## failed with "could not find function FUN" (fireSense_dataPrepFit under
+    ## spades.useCache = "eventsOnly", 2026-09-13), while with caching on the stray argument
+    ## was simply ignored. Only a function takes the dots; anything else is the result.
+    if (is.function(FUN)) FUN(...) else FUN
   } else {
     eval(FUN, envir = .callingEnv)
   }
@@ -309,9 +357,15 @@ setupCacheNesting <- function(userTags, useCache, envir = parent.frame(1)) {
     .pkgEnv$.reproEnv2 <- new.env(parent = asNamespace("reproducible"))
     .pkgEnv$.reproEnv2$userTags <- userTags
     .pkgEnv$.reproEnv2$nestLevel <- 1
-    .pkgEnv$.reproEnv2$useCache <- useCache
+    ## what nested calls inherit: "always" is this call's own setting and does not transfer
+    .pkgEnv$.reproEnv2$useCache <- if (isUseCacheAlways(useCache)) TRUE else useCache
     on.exit2(rm(list = ".reproEnv2", envir = .pkgEnv), envir = envir)
   } else {
+    ## every nested Cache is one level deeper, whether or not any userTags are present
+    nestLevelOld <- .pkgEnv$.reproEnv2$nestLevel
+    .pkgEnv$.reproEnv2$nestLevel <- nestLevelOld + 1
+    on.exit2(.pkgEnv$.reproEnv2$nestLevel <- nestLevelOld, envir = envir)
+
     userTagsOld <- .pkgEnv$.reproEnv2$userTags
     allUT1 <- c(userTagsOld, userTags)
 
@@ -332,12 +386,7 @@ setupCacheNesting <- function(userTags, useCache, envir = parent.frame(1)) {
 
       userTags <- allUT2
       .pkgEnv$.reproEnv2$userTags <- userTags
-      nestLevelOld <- .pkgEnv$.reproEnv2$nestLevel
-      .pkgEnv$.reproEnv2$nestLevel <- nestLevelOld + 1
-      on.exit2({
-        .pkgEnv$.reproEnv2$nestLevel <- nestLevelOld
-        .pkgEnv$.reproEnv2$userTags <- userTagsOld
-      }, envir = envir)
+      on.exit2(.pkgEnv$.reproEnv2$userTags <- userTagsOld, envir = envir)
     }
   }
   userTags
@@ -345,6 +394,9 @@ setupCacheNesting <- function(userTags, useCache, envir = parent.frame(1)) {
 
 
 useCacheFromNested <- function(useCache) {
+  ## "always" overrides both options(reproducible.useCache) and an outer Cache()'s useCache
+  if (isUseCacheAlways(useCache))
+    return(TRUE)
   isNested <- isTRUE(.pkgEnv$.reproEnv2$nestLevel > 1)
   if (isNested && isTRUE(useCache))
     useCache <- .pkgEnv$.reproEnv2$useCache
@@ -374,6 +426,11 @@ defunct <- function(argNames) {
 
 
 
+## exact match: "always" must not be reached by abbreviation, nor collide with "over"/"dev"
+isUseCacheAlways <- function(useCache) {
+  identical(useCache, "always")
+}
+
 isDevMode <- function(useCache, userTags) {
   isTRUE(any(pmatch(table = useCache, "dev") %in% 1)) && !is.null(userTags)
 }
@@ -381,8 +438,14 @@ isDevMode <- function(useCache, userTags) {
 
 optionsSetForCache <- function(drv = NULL, conn = NULL, envir = parent.frame(1),
                                 verbose = getOption("reproducible.verbose")) {
-  if (!is.null(drv) || !is.null(conn)) {
-    useDBI(TRUE, verbose = verbose)
+  ## A set drv or conn means the DBI backend, whatever reproducible.useDBI says. drv and conn default
+  ## to their options, so switch (and say why) only when DBI is not on yet: once per session.
+  if ((!is.null(drv) || !is.null(conn)) && !isTRUE(getOption("reproducible.useDBI"))) {
+    if (isTRUE(useDBI(TRUE, verbose = -2)))
+      messageCache("Using the DBI backend because a database ", if (is.null(conn)) "driver" else "connection",
+                   " is set (`drv`/`conn`, or options `reproducible.drv`/`reproducible.conn`), although ",
+                   "`reproducible.useDBI` is FALSE. To use the file backend, set both options to NULL.",
+                   verbose = verbose)
   }
   if (isFALSE(useDBI())) {
     opts <- options(
@@ -396,21 +459,6 @@ optionsSetForCache <- function(drv = NULL, conn = NULL, envir = parent.frame(1),
 
 
 
-stopRcppError <- function(toDigest, .objects, length, algo, quick, classOptions) {
-  ooo <- Map(obj = names(toDigest), function(obj)
-    try2(.robustDigest(toDigest[[obj]], .objects = .objects,
-                      length, algo, quick, classOptions), silent = TRUE))
-  ite <- Map(o = ooo, function(o) {
-    is(o, "try-error")
-  })
-  ite <- ite[unlist(ite)]
-  if (length(ite))
-    stop(paste(names(ite), collapse = ", "), " ", isAre(ite), " corrupt. ",
-         "This can usually be resolved by restarting the R session")
-  else
-    stop("One or more objects to be digested for Cache are corrupt. ",
-         "This can usually be resolved by restarting the R session")
-}
 
 
 
@@ -670,7 +718,7 @@ dealWithCacheRecoveryErrors <- function(memoiseFail, outputTestIntegrity, fns, c
     if (!is.null(fns) && length(fns) > 0) {
       fnsInOutputObjects <- intersect(names(fns), outputObjects)
       fns <- fns[fnsInOutputObjects]
-      fnsExistBefore <- try2(file.exists(fns))
+      fnsExistBefore <- file.exists(fns)
       fnsInCache <- file.path(CacheStorageDir(cachePath),
                               basename(.prefix(fns, prefixCacheId(cacheId = cache_key))))
       hardLinkOrCopy(fnsInCache, fns, overwrite = TRUE, verbose = FALSE)
@@ -874,6 +922,15 @@ utils::globalVariables(c(
 #' default to the behaviour of `useCache = TRUE` with a message. This means
 #' that `"devMode"` is most useful if used from the start of a project.
 #'
+#' If `useCache = "always"`, the call is cached even when `options(reproducible.useCache = FALSE)`
+#' (as `SpaDES.core` sets it under `options(spades.useCache = "eventsOnly")`) and even when it is
+#' nested inside a `Cache()` call whose `useCache` is `FALSE`. Otherwise it behaves exactly as
+#' `TRUE`: the same key, so it hits entries made with `TRUE` and vice versa. It is meant for a
+#' package's own calls whose repetition is known to be expensive. There is no option to turn it
+#' off; to recompute, delete the entry (e.g. [clearCache()]). It applies to that call only: a
+#' `Cache()` nested inside it keeps its own `useCache`, and an inner `TRUE` inherits `TRUE`, not
+#' `"always"`. Spelled out in full; it is not matched by abbreviation.
+#'
 #' @section `useCloud`:
 #' This is experimental and there are many conditions under which this is known
 #' to not work correctly. This is a way to store all or some of the local Cache in the cloud.
@@ -912,6 +969,14 @@ utils::globalVariables(c(
 #'   consulted at all (the Google Drive listing is deferred until after the
 #'   local lookup fails). When neither local nor cloud has the object, the
 #'   call falls back to a normal local-only Cache run.
+#'
+#' Reading does not need a Google sign-in when the folder is shared "Anyone with the link"
+#' and `cloudFolderID` is its id or link. Google Drive is reached as in [prepInputs()]: a token
+#' already loaded, else a configured identity (`gargle_oauth_email`, a service-account file in
+#' `GOOGLEDRIVE_AUTH`), else anonymously. With no identity, cloud hits are downloaded
+#' as usual, and a miss is computed and saved locally only: nothing is uploaded and no folder
+#' is created, and one message says so (`useCloud` then acts as `"pull"`). An interactive
+#' session, and a folder given by name, keep \pkg{googledrive}'s own sign-in.
 #'
 #' @section Object attributes:
 #' Users should be cautioned that object attributes may not be preserved, especially
@@ -1041,7 +1106,7 @@ utils::globalVariables(c(
 #'        where `Cache` is not correctly detecting unchanged inputs. This will guarantee
 #'        the object will be identical each time; this may be useful in operational code.
 #'
-#' @param useCache Logical, numeric or `"overwrite"` or `"devMode"`. See details.
+#' @param useCache Logical, numeric or `"overwrite"`, `"devMode"` or `"always"`. See details.
 #'
 #' @param useCloud Logical (`TRUE` / `FALSE` / `NULL`) or one of `"pull"` /
 #'   `"push"`. See Details.
@@ -1200,7 +1265,8 @@ writeFuture <- function(written, outputToSave, cachePath, userTags,
 .defaultUserTags <- c(
   "function", "class", "object.size", "accessed", "inCloud", "fromDisk",
   otherFunctions, "preDigest", "file.size", "cacheId",
-  "elapsedTimeDigest", "elapsedTimeFirstRun", "resultHash", "elapsedTimeLoad"
+  "elapsedTimeDigest", "elapsedTimeFirstRun", "resultHash", "elapsedTimeLoad",
+  "reproducibleVersion"
 )
 
 

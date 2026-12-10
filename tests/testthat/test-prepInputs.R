@@ -1225,20 +1225,7 @@ test_that("prepInputs(dlFun = ...) ignores pre-existing files in destinationPath
 test_that("prepInputs when fun = NA", {
   skip_on_cran()
 
-  ## Probe the GADM host with a short timeout. The test below calls
-  ## geodata::gadm(), which talks to geodata.ucdavis.edu — when that endpoint
-  ## is slow/unreachable (SSL hiccups, DNS, packet drops) geodata's internal
-  ## retry loop can stall the test for minutes. Bail out cleanly instead.
-  skip_if_not(.requireNamespace("httr2"), "httr2 not available for probe")
-  gadmReachable <- tryCatch({
-    httr2::request("https://geodata.ucdavis.edu/") |>
-      httr2::req_method("HEAD") |>
-      httr2::req_timeout(5) |>
-      httr2::req_error(is_error = function(resp) FALSE) |>
-      httr2::req_perform()
-    TRUE
-  }, error = function(e) FALSE)
-  skip_if_not(isTRUE(gadmReachable), "geodata.ucdavis.edu unreachable")
+  skip_if_gadm_unreachable() # the test below calls geodata::gadm()
 
   testInit(
     c("sf", "terra"),
@@ -1717,10 +1704,13 @@ test_that("options inputPaths", {
   withr::local_options("reproducible.inputPathsRecursive" = FALSE)
 
   mess1 <- capture_messages({
-    test0 <- try(getDataFn(path = tmpdir, country = "LUX", quiet = TRUE), silent = TRUE)
+    ## not tried when the server does not answer: geodata's retry loop can stall for minutes
+    test0 <- if (gadmReachable()) try(getDataFn(path = tmpdir, country = "LUX", quiet = TRUE), silent = TRUE)
   })
 
-  useGADM <- !is(test0, "try-error") && any(grepl("server seems|server is", mess1)) %in% FALSE # NROW(dir(tmpdir, recursive = TRUE)) > 0
+  ## geodata::gadm() returns NULL, with a warning and no error, when its server cannot be reached
+  useGADM <- !is(test0, "try-error") && !is.null(test0) &&
+    any(grepl("server seems|server is", mess1)) %in% FALSE # NROW(dir(tmpdir, recursive = TRUE)) > 0
 
   if (useGADM) {
     # noisyOutput <- capture.output(type = "message", {
@@ -1852,6 +1842,13 @@ test_that("options inputPaths", {
 
   withr::local_options("reproducible.inputPaths" = tmpdir)
   tmpdir2 <- file.path(tmpdir, rndstr(1, 5))
+  if (useGADM) {
+    ## testInit() made a new, empty tmpdir, so this needs the GADM server again; it may have gone
+    ## since the check at the top. A copy fetched here is what the dlFun below then reads.
+    skip_if_gadm_unreachable()
+    test0 <- try(suppressWarnings(getDataFn(path = tmpdir, country = "LUX", level = 0, quiet = TRUE)), silent = TRUE)
+    skip_if(is(test0, "try-error") || is.null(test0), "geodata.ucdavis.edu unreachable")
+  }
   url_2 = if (!useGADM) url2 else f$url
   targetFile_2 = if (useGADM) theFile else f$targetFile
   dlFun_2 = if (useGADM) getDataFn else NULL
@@ -2285,4 +2282,163 @@ test_that(".guessAtTargetAndFun ignores OS archive metadata when auto-picking", 
     verbose = 0
   )
   expect_identical(out2$targetFilePath, "data/__MACOSX/._clean_NMC_20kmBuff.shp")
+})
+
+test_that("prepInputs rewrites its own writeTo output when overwrite is not supplied", {
+  ## `overwrite` defaults to reproducible.overwrite (FALSE), a setting about replacing
+  ## downloaded sources, and prepInputs() used to pass it on to postProcessTo() too. So
+  ## re-running the same call -- as after any Cache miss -- found its own writeTo file and
+  ## stopped with "already exists and `overwrite = FALSE`". Seen through
+  ## LandR::prepInputs_SCANFI_LCC_FAO() in Biomass_borealDataPrep.
+  testInit("terra", opts = list(reproducible.overwrite = FALSE, reproducible.inputPaths = NULL))
+
+  src <- terra::rast(nrows = 20, ncols = 20, xmin = 0, xmax = 20, ymin = 0, ymax = 20,
+                     crs = "EPSG:3005", vals = 1)
+  terra::writeRaster(src, file.path(tmpdir, "src.tif"))
+  cropTo <- terra::rast(nrows = 10, ncols = 10, xmin = 5, xmax = 15, ymin = 5, ymax = 15,
+                        crs = "EPSG:3005")
+  outFile <- file.path(tmpdir, "out.tif")
+  prep <- function(...)
+    prepInputs(targetFile = "src.tif", destinationPath = tmpdir, cropTo = cropTo,
+               writeTo = "out.tif", ...)
+
+  prep(useCache = FALSE)
+  expect_true(file.exists(outFile))
+
+  ## the same call again must replace the output, not stop
+  Sys.setFileTime(outFile, Sys.time() - 3600)
+  expect_no_error(prep(useCache = FALSE))
+  expect_gt(as.numeric(file.mtime(outFile)), as.numeric(Sys.time() - 600))
+
+  ## and through Cache, on a miss, which is how modules call it
+  Sys.setFileTime(outFile, Sys.time() - 3600)
+  expect_no_error(Cache(prep(), cachePath = tmpCache))
+  expect_gt(as.numeric(file.mtime(outFile)), as.numeric(Sys.time() - 600))
+
+  ## an explicit overwrite = FALSE is still honoured
+  expect_error(prep(useCache = FALSE, overwrite = FALSE), "already exists")
+})
+
+test_that("prepInputs' overwrite does not reach downloading; a damaged file is replaced anyway", {
+  ## prepInputs() passed `overwrite` to preProcess() as well as to the writeTo write. It never
+  ## caused a re-download (a file matching CHECKSUMS.txt is kept), but it did decide whether a
+  ## damaged local copy could be replaced: under overwrite = FALSE a re-run stopped in
+  ## downloadRemote() with "already exists ... Use overwrite = TRUE?".
+  testInit(opts = list(reproducible.overwrite = FALSE, reproducible.inputPaths = NULL,
+                       reproducible.destinationPathShared = NULL,
+                       reproducible.interactiveOnDownloadFail = FALSE))
+
+  src <- file.path(tmpdir, "remote")
+  dest <- file.path(tmpdir, "dest")
+  dir.create(src)
+  dir.create(dest)
+  remote <- file.path(src, "data.csv")
+  local <- file.path(dest, "data.csv")
+  writeLines("v1", remote)
+  p <- gsub("\\\\", "/", normPath(remote))
+  url <- paste0("file://", if (!startsWith(p, "/")) "/", p)
+  prep <- function(...)
+    prepInputs(url = url, targetFile = "data.csv", destinationPath = dest, fun = NA,
+               useCache = FALSE, ...)
+
+  prep()
+  expect_identical(readLines(local), "v1")
+
+  ## overwrite = TRUE does not re-download a file that matches CHECKSUMS.txt
+  writeLines("v2", remote)
+  prep(overwrite = TRUE)
+  expect_identical(readLines(local), "v1")
+
+  ## a damaged local file is downloaded again and replaced, whatever overwrite is
+  writeLines("v1", remote)
+  writeLines("damaged", local)
+  expect_no_error(prep())
+  expect_identical(readLines(local), "v1")
+  writeLines("damaged", local)
+  expect_no_error(prep(overwrite = FALSE))
+  expect_identical(readLines(local), "v1")
+
+  ## a remote file that has changed is downloaded again on request with purge = 7 (more in
+  ## test-prepInputs-purge7.R)
+  writeLines("v2", remote)
+  expect_no_error(prep(purge = 7))
+  expect_identical(readLines(local), "v2")
+})
+
+test_that("a quoted-call fun hits the Cache when other files enter destinationPath's CHECKSUMS.txt", {
+  ## the key held the whole CHECKSUMS.txt table, so the 2nd identical call and any new file missed
+  testInit(opts = list(reproducible.inputPaths = NULL))
+  withr::local_options(reproducible.cachePath = tmpCache)
+  for (nm in c("a", "b")) {
+    f <- file.path(tmpdir, paste0(nm, ".csv"))
+    write.csv(data.frame(x = 1:3), f, row.names = FALSE)
+    withr::with_dir(tmpdir, zip(paste0(nm, ".zip"), basename(f), flags = "-q"))
+    unlink(f)
+  }
+  load <- function() prepInputs(archive = "a.zip", targetFile = "a.csv", destinationPath = tmpdir,
+                                fun = quote(utils::read.csv(targetFile)), useCache = TRUE)
+  nEntries <- function() length(unique(showCache(tmpCache, verbose = FALSE)$cacheId))
+  load()
+  load()
+  expect_identical(nEntries(), 1L)
+  prepInputs(archive = "b.zip", targetFile = "b.csv", destinationPath = tmpdir, fun = NA)
+  load()
+  expect_identical(nEntries(), 1L)
+})
+
+test_that("a quoted-call fun re-runs when the local file or a caller variable changes, and only then", {
+  testInit(opts = list(reproducible.inputPaths = NULL))
+  withr::local_options(reproducible.cachePath = tmpCache)
+  for (sidecar in c(FALSE, TRUE)) {
+    d <- withr::local_tempdir(tmpdir = tmpdir)
+    ## a remote .hash file next to the target: its CHECKSUMS row then has no checksum
+    if (sidecar) writeLines("xxhash64 0123456789abcdef", file.path(d, ".a.csv_example.com_a_12345678.hash"))
+    put <- function(n) write.csv(data.frame(x = seq_len(n)), file.path(d, "a.csv"), row.names = FALSE)
+    k <- 10
+    load <- function() prepInputs(targetFile = "a.csv", destinationPath = d, useCache = TRUE,
+                                  fun = quote(utils::read.csv(targetFile, nrows = k)))
+    put(3)
+    expect_identical(nrow(load()), 3L)
+    expect_false(attr(load(), ".Cache")$newCache)  # unchanged: a hit
+    put(5)
+    expect_identical(nrow(load()), 5L)             # file content changed
+    k <- 2
+    expect_identical(nrow(load()), 2L)             # caller variable changed
+  }
+})
+
+test_that("a cache hit of a prepInputs with a long quoted-call fun prints its messages once", {
+  testInit(opts = list(reproducible.inputPaths = NULL))
+  withr::local_options(reproducible.cachePath = tmpCache, reproducible.verbose = 2)
+  f <- file.path(tmpdir, "a.csv")
+  write.csv(data.frame(x = 1:3), f, row.names = FALSE)
+  ## format() of a call this long is several lines; each used to repeat the messages
+  longArg <- seq(1000.123456, 2000.123456, length.out = 12)
+  load <- function() prepInputs(targetFile = "a.csv", destinationPath = tmpdir,
+                                fun = quote(utils::read.csv(targetFile, nrows = length(c(
+                                  1000.123456, 1100.123456, 1200.123456, 1300.123456, 1400.123456,
+                                  1500.123456, 1600.123456, 1700.123456, 1800.123456, 1900.123456)))),
+                                useCache = TRUE)
+  load()
+  mess <- capture_messages(load())
+  mess <- paste(mess, collapse = " ")
+  expect_identical(lengths(regmatches(mess, gregexpr("Object to retrieve", mess))), 1L)
+  expect_identical(lengths(regmatches(mess, gregexpr("Loaded!", mess))), 1L)
+})
+
+test_that("prepInputs accepts fun as a variable holding a function (#670)", {
+  testInit(opts = list(reproducible.inputPaths = NULL, reproducible.useCache = FALSE))
+  ## funCaptured became the function itself, and grepl() on it stopped with
+  ## "cannot coerce type 'closure' to vector of type 'character'"
+  write.csv(data.frame(a = 1:3), file.path(tmpdir, "a.csv"), row.names = FALSE)
+  f <- utils::read.csv
+  out <- prepInputs(targetFile = "a.csv", destinationPath = tmpdir, fun = f)
+  expect_identical(out$a, 1:3)
+
+  skip_if_not_installed("terra")
+  terra::writeRaster(terra::rast(nrows = 2, ncols = 2, vals = 1:4), file.path(tmpdir, "r.tif"))
+  g <- terra::rast
+  r <- prepInputs(targetFile = "r.tif", destinationPath = tmpdir, fun = g)
+  expect_true(inherits(r, "SpatRaster"))
+  expect_equal(as.vector(terra::values(r)), 1:4)
 })

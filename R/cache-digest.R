@@ -27,10 +27,16 @@ cache_Id_Identical <- function(metadata, cachePaths, cache_key,
 
   if (!identical(os, "NA") && skipPreDigest %in% FALSE) {
     if (isTRUE(as.numeric(os) > .objectSizeMinForBig)) {
+      resultHash <- metadata$tagValue[metadata$tagKey == "resultHash"]
       for (cachePath in cachePaths) {
+        if (!useDBI()) {
+          ## multifile: showCache() would read every entry's tag file, minutes on a large cache
+          id <- .resultHashIndexGet(cachePath, resultHash, cache_key)
+          if (!is.null(id)) linkToCacheId <- id
+          next
+        }
         allCache <- showCache(x = cachePath, verbose = -2)
         if (NROW(allCache)) {
-          resultHash <- metadata$tagValue[metadata$tagKey == "resultHash"]
           alreadyExists <- allCache[allCache$tagKey == "resultHash" &
                                       allCache[[.cacheTableTagColName()]] %in% resultHash &
                                       allCache[[.cacheTableHashColName()]] != cache_key]
@@ -100,7 +106,7 @@ metadata_define_preEval <- function(detailed_key, func_name, userTags,
 
 metadata_define_postEval <- function(metadata, cacheId, outputToSave, userTags,
                                      .objects, length, algo, quick, classOptions,
-                                     elapsedTimeFUN) {
+                                     elapsedTimeFUN, inputVectorClass = NULL) {
   objSize <- NA
   if (getOption("reproducible.objSize", TRUE)) {
     hasPointer <- usesPointer(outputToSave)
@@ -129,7 +135,12 @@ metadata_define_postEval <- function(metadata, cacheId, outputToSave, userTags,
     list(format(as.numeric(objSize))) |> setNames(nm = .cacheTagsSecondGroup[2]),
     list(isTRUE(any(nchar(fns) > 0))) |> setNames(nm = .cacheTagsSecondGroup[3]),
     list(resultHash) |> setNames(nm = .cacheTagsSecondGroup[4]),
-    list(format(elapsedTimeFUN, units = "secs")) |> setNames(nm = .cacheTagsSecondGroup[5])
+    list(format(elapsedTimeFUN, units = "secs")) |> setNames(nm = .cacheTagsSecondGroup[5]),
+    ## which reproducible wrote the entry, to spot entries from older versions (#390)
+    ## (read once in .onLoad, so a save costs no DESCRIPTION read)
+    list(.pkgEnv$reproducibleVersion) |> setNames(nm = .cacheTagsSecondGroup[6]),
+    ## lets a hit from the other vector class know if the output followed its input
+    if (!is.null(inputVectorClass)) list(inputVectorClass = inputVectorClass)
   )
   cache_key <- cacheId
   metadataNew <- userTagsListToDT(cache_key, userTagsList)
@@ -143,7 +154,7 @@ userTagsListToDT <- function(cache_key, userTagsList) {
   theChars <- vapply(userTagsList, function(x) is.character(x) | is.logical(x), logical(1))
   if (any(!theChars)) {
     for (tc in which(!theChars))
-      userTagsList[[tc]] <- tryCatch2(format(userTagsList[[tc]]), error = function(u) as.character())
+      userTagsList[[tc]] <- format(userTagsList[[tc]])
   }
   userTagsList <- utils::stack(userTagsList)
   metadataDT(cacheId = cache_key, tagKey = userTagsList$ind, tagValue = userTagsList$values)
@@ -404,6 +415,43 @@ spatVectorNamesForCache <- c("x", "type", "atts", "crs")
 
 
 
+## Index of the big results of a multifile cache by their resultHash, so cache_Id_Identical() can
+## find an identical result to link to without reading every cache entry. One small file per big
+## result, named by its resultHash and holding its cacheId, in a folder beside cacheOutputs so it
+## never enlarges the cacheOutputs listings. An entry is checked against the cache before use, so a
+## stale one (cleared or replaced entry) is ignored.
+CacheResultHashDir <- function(cachePath) {
+  file.path(cachePath, "resultHashes")
+}
+
+.resultHashIndexGet <- function(cachePath, resultHash, cache_key) {
+  if (length(resultHash) != 1L || !nzchar(resultHash)) return(NULL)
+  f <- file.path(CacheResultHashDir(cachePath), resultHash)
+  if (!file.exists(f)) return(NULL)
+  id <- readLines(f, n = 1L, warn = FALSE)
+  if (!length(id) || identical(id, cache_key)) return(NULL)
+  tags <- tryCatch(showCacheFast(id, cachePath = cachePath), error = function(e) NULL)
+  if (!resultHash %in% tags$tagValue[tags$tagKey == "resultHash"]) return(NULL)
+  id
+}
+
+## Record a just-saved big result; an existing index entry is kept, so links point at the first copy.
+.resultHashIndexSet <- function(cachePath, metadata, cache_key) {
+  if (useDBI()) return(invisible())
+  os <- metadata$tagValue[metadata$tagKey == "object.size"]
+  resultHash <- metadata$tagValue[metadata$tagKey == "resultHash"]
+  if (!isTRUE(as.numeric(os) > .objectSizeMinForBig) || length(resultHash) != 1L ||
+      !nzchar(resultHash))
+    return(invisible())
+  d <- CacheResultHashDir(cachePath)
+  f <- file.path(d, resultHash)
+  if (!file.exists(f)) {
+    dir.create(d, showWarnings = FALSE, recursive = TRUE)
+    try(saveViaTemp(cache_key, f, writer = writeLines), silent = TRUE)
+  }
+  invisible()
+}
+
 .objectSizeMinForBig <- 5e6
 
 
@@ -422,7 +470,10 @@ cacheIdCheckInCache <- function(cacheId, calculatedCacheId, .functionName,
         if (!is.null(calculatedCacheId)) {
           messageCache(.message$cacheIdNotSameTxt(cacheId), verbose = verbose)
         } else {
-          messageCache(.message$cacheIdNotAssessed(cacheId), verbose = verbose)
+          ## A caller that has already told the user which entry it is using (e.g. SpaDES.core's
+          ##   cacheChaining) marks the cacheId with attribute `cacheIdAnnounced`
+          if (!isTRUE(attr(cacheId, "cacheIdAnnounced")))
+            messageCache(.message$cacheIdNotAssessed(cacheId), verbose = verbose)
         }
       }
       attr(sc, "cacheId") <- cacheId

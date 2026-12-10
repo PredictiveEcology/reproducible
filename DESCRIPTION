@@ -14,12 +14,12 @@ Description: A collection of high-level, machine- and OS-independent tools
     and digesting. Several features are still under development, including
     cloud storage of cached objects allowing for sharing between users. Several
     advanced options are available, see '?reproducibleOptions()'.
-SystemRequirements: 'unrar' (Linux/macOS) or '7-Zip' (Windows) to work with '.rar' files.
+SystemRequirements: 'unrar' (Linux/macOS) or '7-Zip' (Windows) to work with '.rar' files; 'strace' (Linux, optional) for filesUsedTrace().
 URL: 
     https://reproducible.predictiveecology.org,
     https://github.com/PredictiveEcology/reproducible
-Date: 2026-08-25
-Version: 3.2.1
+Date: 2026-12-10
+Version: 3.3.0
 Authors@R: 
     c(person(given = "Eliot J B",
              family = "McIntire",
@@ -64,13 +64,13 @@ Imports:
     tools,
     utils
 Suggests:
+    xgboost,
     archive,
     covr,
     curl (>= 7.0.0),
     DBI,
     future,
     geodata,
-    glue,
     googledrive,
     httr,
     httr2 (>= 1.2.1),
@@ -82,6 +82,7 @@ Suggests:
     RCurl (>= 1.95-4.8),
     rlang,
     rmarkdown,
+    RPostgres,
     RSQLite,
     R.utils,
     rvest,
@@ -110,6 +111,7 @@ Collate:
     'messages.R'
     'cache.R'
     'cacheGeo.R'
+    'cacheGeoFamily.R'
     'checksums.R'
     'cloud.R'
     'convertPaths.R'
@@ -117,6 +119,7 @@ Collate:
     'download.R'
     'downloadTileAndUpload.R'
     'exportedMethods.R'
+    'filesUsedTrace.R'
     'gis.R'
     'helpers.R'
     'listNamed.R'
@@ -137,4 +140,5 @@ Collate:
     'spatialObjects-class.R'
     'terra-migration.R'
     'urlLog.R'
+    'whyNoCacheHit.R'
     'zzz.R'

@@ -328,3 +328,298 @@ test_that("urlLog: legacy cache hit (no tags) recovers url from matched call + s
   expect_true("reproducible.url" %in% sc1$tagKey)
   expect_true(any(sc1$tagValue == "https://example.com/legacy.tif"))
 })
+
+## ---- urlLog(): accessor for the url tags on a cache ----------------------
+
+.urlLogCache <- function(urls = "https://example.com/a.tif") {
+  ## stub prepInputs that logs the url(s) without touching the network
+  fakePrepInputs <- function(url, opts = "x") {
+    reproducible:::.logUrlAccess("prepInputs", url)
+    "ok"
+  }
+  prepInputs <- fakePrepInputs
+  Cache(prepInputs(url = urls))
+}
+
+test_that("urlLog(): returns url and function, selects/orders columns by `which`", {
+  testInit(verbose = 0)
+  withr::local_options(reproducible.urlLog = TRUE, reproducible.cachePath = tmpdir)
+  clearUrlLog()
+  .urlLogCache()
+  ul <- urlLog(tmpdir)
+  expect_s3_class(ul, "data.table")
+  expect_identical(colnames(ul), c("function", "module", "url"))
+  expect_identical(ul$url, "https://example.com/a.tif")
+  expect_identical(ul[["function"]], "prepInputs")
+  expect_true(is.na(ul$module))
+
+  ## default cachePath comes from the option
+  expect_identical(urlLog()$url, ul$url)
+
+  ul2 <- urlLog(tmpdir, which = c("url", "caller", "hitCount", "cacheId", "createdDate"))
+  expect_identical(colnames(ul2), c("url", "caller", "hitCount", "cacheId", "createdDate"))
+  expect_identical(ul2$caller, "prepInputs")
+  expect_error(urlLog(tmpdir, which = "nonsense"))
+})
+
+test_that("urlLog(): never returns preDigest values that merely contain 'url'", {
+  testInit(verbose = 0)
+  withr::local_options(reproducible.urlLog = TRUE, reproducible.cachePath = tmpdir)
+  clearUrlLog()
+  .urlLogCache()
+  ## a Cache entry with no url ledger whose argument digests mention "url"
+  f <- function(urlThing) urlThing
+  Cache(f, urlThing = "url-like-value")
+  sc <- showCache(tmpdir, userTags = "url", verbose = FALSE)
+  expect_true(any(grepl("url", sc$tagValue[sc$tagKey == "preDigest"], ignore.case = TRUE)))
+  ul <- urlLog(tmpdir, which = c("cacheId", "function", "url"))
+  expect_identical(NROW(ul), 1L)
+  expect_identical(ul$url, "https://example.com/a.tif")
+})
+
+test_that("urlLog(): several urls on one entry give several rows", {
+  testInit(verbose = 0)
+  withr::local_options(reproducible.urlLog = TRUE, reproducible.cachePath = tmpdir)
+  clearUrlLog()
+  .urlLogCache(c("https://example.com/a.tif", "https://example.com/b.tif"))
+  ul <- urlLog(tmpdir, which = c("cacheId", "url"))
+  expect_identical(NROW(ul), 2L)
+  expect_identical(length(unique(ul$cacheId)), 1L)
+  expect_setequal(ul$url, c("https://example.com/a.tif", "https://example.com/b.tif"))
+})
+
+test_that("urlLog(): empty cache gives a zero-row table with the requested columns", {
+  testInit(verbose = 0)
+  withr::local_options(reproducible.cachePath = tmpdir)
+  ul <- urlLog(tmpdir, which = c("url", "lastSeen"))
+  expect_s3_class(ul, "data.table")
+  expect_identical(NROW(ul), 0L)
+  expect_identical(colnames(ul), c("url", "lastSeen"))
+})
+
+test_that("urlLog(): sorted by lastSeen descending", {
+  testInit(verbose = 0)
+  withr::local_options(reproducible.urlLog = TRUE, reproducible.cachePath = tmpdir)
+  clearUrlLog()
+  .urlLogCache("https://example.com/a.tif")
+  Sys.sleep(1.1)
+  .urlLogCache("https://example.com/b.tif")
+  ul <- urlLog(tmpdir, which = c("url", "lastSeen"))
+  expect_identical(ul$url, c("https://example.com/b.tif", "https://example.com/a.tif"))
+})
+
+test_that("logUrlAccess(): a download by other means lands in the session log under the caller's name", {
+  testInit()
+  withr::local_options(reproducible.urlLog = NULL)
+  clearUrlLog()
+  myFetch <- function() logUrlAccess("https://example.com/other.csv", destinationPath = ".")
+  myFetch()
+  rec <- prepInputsLog()[[1]]
+  expect_equal(rec$url, "https://example.com/other.csv")
+  expect_equal(rec$fn, "myFetch")
+  expect_true(is.na(rec$cacheId))
+  logUrlAccess("https://example.com/two.csv", fn = "byHand")
+  expect_equal(prepInputsLog()[[2]]$fn, "byHand")
+})
+
+test_that("logUrlAccess(): inside Cache() it tags the cacheId and replays on a hit", {
+  testInit(needInternet = FALSE)
+  withr::local_options(reproducible.urlLog = TRUE, reproducible.cachePath = tmpdir)
+  clearUrlLog()
+  fetcher <- function(x) {
+    logUrlAccess("https://example.com/viaCache.csv")
+    x
+  }
+  Cache(fetcher(1))
+  expect_equal(prepInputsLog()[[1]]$url, "https://example.com/viaCache.csv")
+  expect_false(is.na(prepInputsLog()[[1]]$cacheId))
+  ul <- urlLog(tmpdir, which = c("url", "caller"))
+  expect_equal(ul$url, "https://example.com/viaCache.csv")
+  expect_equal(ul$caller, "fetcher")
+
+  clearUrlLog()
+  Cache(fetcher(1)) # hit: fetcher() does not run, the tags are replayed
+  rec <- prepInputsLog()
+  expect_length(rec, 1L)
+  expect_equal(rec[[1]]$url, "https://example.com/viaCache.csv")
+  expect_equal(rec[[1]]$fn, "fetcher")
+})
+
+test_that("logUrlAccess(): reproducible.urlLog = FALSE turns it off", {
+  testInit(needInternet = FALSE)
+  withr::local_options(reproducible.urlLog = FALSE, reproducible.cachePath = tmpdir)
+  clearUrlLog()
+  logUrlAccess("https://example.com/off.csv")
+  fetcher <- function(x) { logUrlAccess("https://example.com/off.csv"); x }
+  Cache(fetcher(1))
+  expect_length(prepInputsLog(), 0L)
+  expect_equal(NROW(showCache(tmpdir, userTags = "reproducible.url", verbose = FALSE)), 0L)
+})
+
+test_that("CacheGeo's Drive ledger read and write are recorded in the url ledger", {
+  skip_if_not_installed("googledrive")
+  testInit()
+  withr::local_options(reproducible.urlLog = NULL)
+  clearUrlLog()
+  local_mocked_bindings(
+    drive_download = function(file, path, overwrite, ...) {
+      file.create(path)
+      data.frame(local_path = path)
+    },
+    with_drive_quiet = function(code) code,
+    drive_put = function(media, path, name, ...) {
+      structure(list(id = "ABC123"), class = "fakeDribble")
+    },
+    drive_link = function(file) paste0("https://drive.google.com/file/d/", file$id, "/view"),
+    .package = "googledrive")
+  reproducible:::.geoDriveDownload("XYZ", file.path(tmpdir, "ledger.rds"),
+                                   url = "https://drive.google.com/file/d/XYZ/view")
+  ledger <- list(remoteType = "drive", remote = "folder", file = "ledger.rds",
+                 path = file.path(tmpdir, "ledger.rds"))
+  local_mocked_bindings(.geoDriveFolder = function(ledger, create) list(id = "FOLDER"))
+  reproducible:::.geoPush(ledger)
+  urls <- vapply(prepInputsLog(), `[[`, character(1), "url")
+  expect_true("https://drive.google.com/file/d/XYZ/view" %in% urls)
+  expect_true("https://drive.google.com/file/d/ABC123/view" %in% urls)
+})
+
+## ---- Completeness: every access reaches prepInputsLog(), however it was called or cached ----
+
+test_that("urlLog: an inner Cache hit inside an outer miss tags the outer entry, so its hit replays the url", {
+  testInit(needInternet = FALSE)
+  withr::local_options(reproducible.urlLog = TRUE, reproducible.cachePath = tmpdir)
+  fetch <- function(u) { logUrlAccess(u, fn = "prepInputs", targetFile = "a.tif"); u }
+  inner <- function(u) Cache(fetch(u))
+  outer <- function(u, k) { inner(u); k }
+  inner("https://example.com/nested.tif")          # inner entry exists before the outer runs
+  clearUrlLog()
+  Cache(outer("https://example.com/nested.tif", 1)) # outer miss, inner hit
+  expect_true("https://example.com/nested.tif" %in% urlLog(tmpdir, which = c("cacheId", "url"))$url[
+    urlLog(tmpdir, which = c("cacheId", "url", "function"))$`function` == "outer"])
+  clearUrlLog()
+  Cache(outer("https://example.com/nested.tif", 1)) # outer hit: nothing inside runs
+  recs <- prepInputsLog()
+  expect_length(recs, 1L)
+  expect_equal(recs[[1]]$url, "https://example.com/nested.tif")
+  expect_equal(recs[[1]]$targetFile, "a.tif")
+})
+
+test_that("urlLog: an access inside a Cache() that then fails is still recorded", {
+  testInit(needInternet = FALSE)
+  withr::local_options(reproducible.urlLog = TRUE, reproducible.cachePath = tmpdir)
+  clearUrlLog()
+  boom <- function(u) { logUrlAccess(u, fn = "prepInputs"); stop("fails after the download") }
+  expect_error(Cache(boom("https://example.com/failed.tif")), "fails after")
+  recs <- prepInputsLog()
+  expect_length(recs, 1L)
+  expect_equal(recs[[1]]$url, "https://example.com/failed.tif")
+  expect_true(is.na(recs[[1]]$cacheId))
+})
+
+test_that("urlLog: a hit replays each url's own fn, targetFile, archive and destinationPath", {
+  testInit(needInternet = FALSE)
+  withr::local_options(reproducible.urlLog = TRUE, reproducible.cachePath = tmpdir)
+  dp <- file.path(tmpdir, "inputs")
+  two <- function() {
+    logUrlAccess("https://example.com/one.zip", fn = "prepInputs", targetFile = "one.tif",
+                 archive = "one.zip", destinationPath = dp)
+    logUrlAccess("https://example.com/two.csv", fn = "getClimate", targetFile = "two.csv",
+                 destinationPath = dp)
+    1
+  }
+  clearUrlLog()
+  Cache(two())
+  miss <- data.table::rbindlist(prepInputsLog(), fill = TRUE)
+  clearUrlLog()
+  Cache(two())
+  hit <- data.table::rbindlist(prepInputsLog(), fill = TRUE)
+  cols <- c("fn", "url", "targetFile", "archive", "alsoExtract", "destinationPath", "cacheId")
+  expect_equal(hit[order(url), ..cols], miss[order(url), ..cols])
+  ul <- urlLog(tmpdir, which = c("url", "caller", "targetFile", "destinationPath"))
+  expect_equal(ul[order(url)]$caller, c("prepInputs", "getClimate"))
+  expect_equal(ul[order(url)]$targetFile, c("one.tif", "two.csv"))
+  expect_equal(unique(ul$destinationPath), normPath(dp))
+})
+
+test_that("urlLog: an environment or function sink does not hide records from prepInputsLog()", {
+  testInit(needInternet = FALSE)
+  clearUrlLog()
+  e <- new.env(parent = emptyenv())
+  e$extra <- list(module = "modA", event = "init")
+  withr::with_options(list(reproducible.urlLog = e),
+                      logUrlAccess("https://example.com/env.tif", fn = "prepInputs"))
+  got <- list()
+  withr::with_options(list(reproducible.urlLog = function(rec) got[[length(got) + 1L]] <<- rec),
+                      logUrlAccess("https://example.com/fun.tif", fn = "prepInputs"))
+  expect_length(e$records, 1L)
+  expect_length(got, 1L)
+  recs <- prepInputsLog()
+  expect_equal(vapply(recs, `[[`, "", "url"),
+               c("https://example.com/env.tif", "https://example.com/fun.tif"))
+  expect_equal(recs[[1]]$module, "modA")
+})
+
+test_that("urlLog: accesses made in forked children (mclapply) reach the parent's log and Cache", {
+  skip_on_os("windows")
+  testInit(needInternet = FALSE)
+  withr::local_options(reproducible.urlLog = TRUE, reproducible.cachePath = tmpdir)
+  fetch <- function(u) { logUrlAccess(u, fn = "prepInputs"); u }
+  clearUrlLog()
+  invisible(parallel::mclapply(c("https://example.com/f1", "https://example.com/f2"), fetch,
+                               mc.cores = 2))
+  expect_setequal(vapply(prepInputsLog(), `[[`, "", "url"),
+                  c("https://example.com/f1", "https://example.com/f2"))
+
+  par <- function(us) unlist(parallel::mclapply(us, fetch, mc.cores = 2))
+  clearUrlLog()
+  Cache(par(c("https://example.com/f3", "https://example.com/f4")))
+  recs <- prepInputsLog()
+  expect_setequal(vapply(recs, `[[`, "", "url"), c("https://example.com/f3", "https://example.com/f4"))
+  expect_false(anyNA(vapply(recs, `[[`, "", "cacheId")))
+  clearUrlLog()
+  Cache(par(c("https://example.com/f3", "https://example.com/f4"))) # hit: replayed from the tags
+  expect_setequal(vapply(prepInputsLog(), `[[`, "", "url"),
+                  c("https://example.com/f3", "https://example.com/f4"))
+})
+
+test_that("urlLog: prepInputs(dlFun = ) with no url is recorded", {
+  testInit(needInternet = FALSE, opts = list(reproducible.inputPaths = NULL))
+  withr::local_options(reproducible.urlLog = TRUE)
+  clearUrlLog()
+  getMyData <- function() data.frame(x = 1:3)
+  prepInputs(destinationPath = tmpdir, dlFun = getMyData())
+  recs <- prepInputsLog()
+  expect_length(recs, 1L)
+  expect_match(recs[[1]]$url, "getMyData()", fixed = TRUE)
+  expect_match(recs[[1]]$fn, "dlFun")
+})
+
+test_that("urlLog: a local file read with no url is recorded as local:<path>, and replayed on a hit", {
+  testInit(needInternet = FALSE, opts = list(reproducible.inputPaths = NULL))
+  withr::local_options(reproducible.urlLog = TRUE, reproducible.cachePath = file.path(tmpdir, "cache"))
+  writeLines("a,b\n1,2", file.path(tmpdir, "local.csv"))
+  want <- paste0("local:", normPath(file.path(tmpdir, "local.csv")))
+
+  clearUrlLog()
+  prepInputs(targetFile = "local.csv", destinationPath = tmpdir, fun = NA)
+  recs <- prepInputsLog()
+  expect_length(recs, 1L)
+  expect_equal(recs[[1]]$url, want)
+  expect_equal(recs[[1]]$fn, "prepInputs (local)")
+  expect_equal(recs[[1]]$targetFile, "local.csv")
+
+  clearUrlLog()
+  preProcess(targetFile = file.path(tmpdir, "local.csv"), destinationPath = tmpdir, fun = NA)
+  expect_equal(prepInputsLog()[[1]]$url, want)
+  expect_equal(prepInputsLog()[[1]]$fn, "preProcess (local)")
+
+  readIt <- function(dp) prepInputs(targetFile = "local.csv", destinationPath = dp, fun = NA)
+  Cache(readIt(tmpdir))
+  clearUrlLog()
+  Cache(readIt(tmpdir)) # hit
+  recs <- prepInputsLog()
+  expect_length(recs, 1L)
+  expect_equal(recs[[1]]$url, want)
+  expect_equal(recs[[1]]$fn, "prepInputs (local)")
+  expect_false(is.na(recs[[1]]$cacheId))
+})

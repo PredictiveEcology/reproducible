@@ -161,6 +161,9 @@ preProcessParams <- function(n = NULL) {
 #'  to get the remove file information (e.g., file name). With that, the connection
 #'  between the `url` and the filename used in the \file{CHECKSUMS.txt} file can be made.
 #'
+#' @param overwrite Deprecated and ignored. A file is downloaded again when it is missing or
+#'   fails its \file{CHECKSUMS.txt} check, and replaces the local copy; use `purge = 7` to
+#'   download again on request, and [prepInputs()]'s `overwrite` for its `writeTo` file.
 #' @inheritParams prepInputs
 #' @inheritParams downloadFile
 #'
@@ -197,6 +200,13 @@ preProcess <- function(targetFile = NULL, url = NULL, archive = NULL, alsoExtrac
   ## prepInputs always passes `.tempPath`, so a missing `.tempPath` is the
   ## signal that no load will follow and those messages should be suppressed.
   directCall <- missing(.tempPath)
+  ## `overwrite` no longer decides anything here: a file is downloaded again when it is
+  ## missing or fails its checksum, and `purge = 7` downloads again on request.
+  if (!missing(overwrite) && !"preProcess(overwrite)" %in% .pkgEnv$.deprecMsgEmitted) {
+    message("`preProcess(overwrite)` is deprecated and ignored. Use `prepInputs(overwrite)` ",
+            "for the `writeTo` file, and `purge = 7` to download again.")
+    .pkgEnv$.deprecMsgEmitted <- c(.pkgEnv$.deprecMsgEmitted, "preProcess(overwrite)")
+  }
   ## URL-log hook fires only on direct preProcess() calls. When called from
   ## prepInputs, the prepInputs head already logged (so the COG fast-path,
   ## which bypasses preProcess, is still covered).
@@ -220,6 +230,12 @@ preProcess <- function(targetFile = NULL, url = NULL, archive = NULL, alsoExtrac
   dlFunCaptured <- substitute(dlFun)
   prepInputsAssertions(environment())
 
+  # Apply the `reproducible.urlRemap` hook before anything contacts Google Drive, as
+  # prepInputs() does: guessing the file name (.guessAtFile) asks Drive for the file's
+  # metadata, which fails for a file the user cannot see even when the remap covers it.
+  # A url already remapped by prepInputs() comes back unchanged.
+  url <- .remapUrlEarly(url, verbose = verbose, ...)
+
   # Three cases for the captured expression:
   #   (a) quote(fn(...))            -> unwrap with eval to get the inner call
   #   (b) fn(...) or pkg::fn(...)   -> keep as a deferred call object (the
@@ -230,6 +246,16 @@ preProcess <- function(targetFile = NULL, url = NULL, archive = NULL, alsoExtrac
   #       `if (x) fn else NULL`)    -- an expression referencing caller-frame
   #                                    variables that may be out of scope later
   dlFunCaptured <- .resolveDlFunCaptured(dlFunCaptured, dlFun)
+  ## With no url the ledger records the source another way, in the url column: a dlFun by
+  ## its expression ("dlFun: <expr>"), a local file by its path ("local:<absolute path>").
+  if (!length(url[!is.na(url)])) {
+    src <- if (is.null(dlFunCaptured)) "local" else "dlFun"
+    .logUrlAccess(paste0(if (directCall) "preProcess" else "prepInputs", " (", src, ")"),
+                  url = if (src == "dlFun") .dlFunLabel(dlFunCaptured)
+                        else .localFileLabel(archive, targetFile, destinationPath),
+                  targetFile = targetFile, archive = archive, alsoExtract = alsoExtract,
+                  destinationPath = destinationPath)
+  }
 
   dots <- list(...)
   fun  <- .checkFunInDots(fun = fun, dots = dots)
@@ -247,18 +273,45 @@ preProcess <- function(targetFile = NULL, url = NULL, archive = NULL, alsoExtrac
   ctx$loadWillFollow <- !directCall
 
   ctx <- pp_resolve_files(ctx)
-  ctx <- pp_checksums_init(ctx)
-  ctx <- pp_purge(ctx)
-  ctx <- pp_resolve_needed_files(ctx)
-  ctx <- pp_check_local_sources(ctx)
-  ctx <- pp_remote_hash_check(ctx)
-  ctx <- pp_download(ctx)
-  ctx <- pp_extract(ctx)
-  ctx <- pp_link_to_destination(ctx)
+
+  ## One process at a time may fill the shared stash for a given input.
+  ##
+  ## Each caller has its own `destinationPath`, so those never collide; what they share is
+  ## `destinationPathShared`, and filling it for one input spans checksum, download,
+  ## extract and link. Concurrent workers used to interleave those steps: each read the
+  ## stash before any of them had written it, so each downloaded and extracted its own
+  ## copy, and a reader could also see the stash half-populated -- a CHECKSUMS.txt row
+  ## whose file was not there yet, giving "No archive exists with filename:
+  ## <stash>/x.zip". Serialising per input makes the waiters find the finished stash and
+  ## hardlink out of it, which is the whole point of having one. See .withStashLock() for
+  ## why this is not the Cache lock.
+  runPipeline <- function(cc) {
+    ## purge = 7 fetches this call's inputs into a scratch directory and swaps them in
+    ## before the rest runs. See .purgeRefresh().
+    cc <- .purgeRefresh(cc)
+    cc <- .ppFetch(cc)
+    cc <- pp_link_to_destination(cc)
+    cc
+  }
+  lockKey <- .stashLockKey(ctx)
+  ctx <- if (is.null(lockKey)) runPipeline(ctx) else
+    .withStashLock(lockKey, verbose = verbose, expr = runPipeline(ctx))
+
   out <- pp_finalize(ctx)
 
   reportTime(st, mess = "`preProcess` done; took ", minSeconds = 10)
   out
+}
+
+## Everything from the checksum check to extraction: what puts this call's files in `destinationPath`.
+.ppFetch <- function(cc) {
+  cc <- pp_checksums_init(cc)
+  cc <- pp_purge(cc)
+  cc <- pp_resolve_needed_files(cc)
+  cc <- pp_check_local_sources(cc)
+  cc <- pp_remote_hash_check(cc)
+  cc <- pp_download(cc)
+  pp_extract(cc)
 }
 
 # ---------------------------------------------------------------------------
@@ -352,10 +405,12 @@ pp_checksums_init <- function(ctx) {
   # local re-verification.
   filesPreVerified <- character()
   if (length(filesToCheck)) {
-    sidecarDirs <- unique(c(ctx$destinationPath, .getDestinationPathShared()))
+    sharedRoots <- .getDestinationPathShared()
+    sidecarDirs <- unique(c(ctx$destinationPath, .sharedDirsFor(sharedRoots, ctx$archive), sharedRoots))
     hasSidecar <- vapply(filesToCheck, function(f) {
-      length(.findRemoteHashSidecars(basename2(f), sidecarDirs)) > 0L &&
-        file.exists(f)
+      sidecars <- .findRemoteHashSidecars(basename2(f), sidecarDirs)
+      length(sidecars) > 0L && file.exists(f) &&
+        length(.trustedSidecars(sidecars, f, ctx$url, ctx$destinationPath)) > 0L
     }, FUN.VALUE = logical(1L))
     if (any(hasSidecar)) {
       filesPreVerified <- filesToCheck[hasSidecar]
@@ -364,7 +419,8 @@ pp_checksums_init <- function(ctx) {
     }
   }
 
-  inputPaths <- runChecksums(ctx$destinationPath, ctx$checkSumFilePath, filesToCheck, ctx$verbose)
+  inputPaths <- runChecksums(ctx$destinationPath, ctx$checkSumFilePath, filesToCheck, ctx$verbose,
+                             archive = ctx$archive)
 
   ctx$reproducible.inputPaths <- inputPaths$reproducible.inputPaths
   ctx$destinationPathUser     <- inputPaths$destinationPathUser
@@ -522,7 +578,9 @@ pp_resolve_needed_files <- function(ctx) {
         checkSumFilePath = ctx$checkSumFilePath,
         filesToChecksum  = unique(filesToChecksum),
         destinationPath  = ctx$destinationPath,
-        append           = results$needChecksums >= 2L
+        append           = results$needChecksums >= 2L,
+        verbose          = ctx$verbose,
+        archive          = ctx$archive
       )
       ctx$needChecksums <- 0L
     }
@@ -639,11 +697,52 @@ pp_remote_hash_check <- function(ctx) {
     ctx$url, ctx$destinationPath, basename(localFile), ""
   )
   haveSidecar <- file.exists(remoteHashFileLocal) &&
-    isTRUE(suppressWarnings(file.size(remoteHashFileLocal)) > 0L)
-  if (haveSidecar &&
-      !isTRUE(getOption("reproducible.checkRemoteHash", FALSE))) {
+    isTRUE(suppressWarnings(file.size(remoteHashFileLocal)) > 0L) &&
+    length(.trustedSidecars(remoteHashFileLocal, localFile, ctx$url, ctx$destinationPath)) > 0L
+
+  parsedSidecar <- if (haveSidecar) .parseRemoteHashFile(remoteHashFileLocal) else NULL
+  # An ETag, when the sidecar has one, is the cheapest way to ask "is this still
+  # what I have?" -- the server answers with 304 and no body. A digest can
+  # answer the same question by comparison (Step 4b), and additionally pins the
+  # bytes, so both are recorded when the remote offers both.
+  sidecarEtag <- if (!is.null(parsedSidecar)) parsedSidecar$etag else NULL
+
+  # Default is to TRUST an existing sidecar and do no network at all. That is
+  # deliberate: a long-running simulation should not have its caches invalidated
+  # part-way through because whoever hosts an input file happened to update it.
+  # `options(reproducible.checkRemoteHash = TRUE)` opts in to revalidating, and
+  # is the user's decision about when a re-check is wanted.
+  if (haveSidecar && !isTRUE(getOption("reproducible.checkRemoteHash", FALSE))) {
     messagePreProcess(
       "Skipping download; local file matches remote version (cached): ",
+      .messageFunctionFn(basename(localFile)), verbose = ctx$verbose
+    )
+    ctx$skipDownload     <- TRUE
+    ctx$skipDownloadFile <- localFile
+    ctx$hashVerified <- unique(c(ctx$hashVerified, localFile))
+    if (is.null(ctx$archive) && !is.null(.isArchive(localFile)))
+      ctx$archive <- localFile
+    return(ctx)
+  }
+
+  # Re-checking was requested. For an ETag-backed sidecar that is one
+  # conditional HEAD -- no body transfer, no local digest -- because an ETag is
+  # an opaque cache validator that only the server can evaluate, via
+  # `If-None-Match`. (Digest-backed sidecars are handled at Step 4b below,
+  # which compares the recorded hash to what the server now advertises.)
+  if (!is.null(sidecarEtag) && nzchar(sidecarEtag)) {
+    reval <- .remoteEtagRevalidate(ctx$url, sidecarEtag)
+    if (isFALSE(reval$unchanged)) {
+      # remote really has changed -- carry the new ETag so pp_download records it
+      ctx$remoteEtagToRecord <- reval$etag
+      return(ctx)
+    }
+    # TRUE (304 Not Modified), or NA (remote unreachable -> stay usable offline)
+    messagePreProcess(
+      if (isTRUE(reval$unchanged))
+        "Skipping download; remote reports not modified (ETag): "
+      else
+        "Skipping download; remote unreachable, using local file: ",
       .messageFunctionFn(basename(localFile)), verbose = ctx$verbose
     )
     ctx$skipDownload     <- TRUE
@@ -682,6 +781,11 @@ pp_remote_hash_check <- function(ctx) {
   remoteAlgo <- remoteMetadata$remoteAlgorithm
   if (is.null(remoteAlgo) || identical(remoteAlgo, "etag-opaque") ||
       !nzchar(remoteAlgo)) {
+    # No content hash to compare against, so nothing can be verified locally.
+    # Carry the raw ETag through: once pp_download has fetched the bytes, they
+    # ARE this representation, so it can be recorded then and revalidated
+    # cheaply on later calls (Step 1 above).
+    ctx$remoteEtagToRecord <- remoteMetadata$etag
     return(ctx)
   }
 
@@ -800,6 +904,8 @@ pp_download <- function(ctx) {
   # downloadFile via a closure, so dlFun is passed as a lazy promise (variable
   # lookup) rather than being evaluated by do.call.
   dlFunCaptured <- ctx$dlFunCaptured
+  dlStage <- .downloadStagingDir(ctx$destinationPath)
+  on.exit(unlink(dlStage, recursive = TRUE), add = TRUE)
   dlArgs <- c(
     list(
       archive        = if (isTRUE(is.na(ctx$archive))) NULL else ctx$archive,
@@ -815,7 +921,7 @@ pp_download <- function(ctx) {
       purge          = ctx$purge,
       alsoExtract    = ctx$alsoExtract,
       verbose        = ctx$verbose,
-      .tempPath      = ctx$.tempPath,
+      .tempPath      = dlStage,
       .callingEnv    = ctx$.callingEnv
     ),
     ctx$dots
@@ -864,6 +970,52 @@ pp_download <- function(ctx) {
   } else {
     ctx$archive
   }
+  # Record the remote ETag beside the freshly downloaded file. The local bytes
+  # are the remote representation at this moment, so the ETag is trustworthy
+  # without digesting anything -- which is the only way to obtain a sidecar for
+  # a server whose ETag is opaque (e.g. raw.githubusercontent.com).
+  # Record what the remote said about this file, next to the freshly downloaded
+  # bytes. On a first download pp_remote_hash_check() returned before ever
+  # contacting the remote (there was no local file to compare), so nothing is on
+  # hand; one HEAD beside a completed download is negligible.
+  #
+  # Prefer the host's own content hash (md5/sha1/sha256 -- Google Drive's
+  # md5Checksum, or an ETag that IS a digest): it pins the bytes and can be
+  # verified locally later. Only when the remote offers nothing verifiable does
+  # this fall back to recording the opaque ETag, which can still be revalidated
+  # via If-None-Match but proves nothing on its own.
+  if (!isTRUE(ctx$skipDownload) && !is.null(ctx$url) &&
+      !grepl("^file://", ctx$url)) {
+    dlFile <- downloadFileResult$downloaded
+    if (length(dlFile) && !is.na(dlFile[[1L]]) && file.exists(dlFile[[1L]])) {
+      meta <- tryCatch(getRemoteMetadata(url = ctx$url), error = function(e) NULL)
+      if (!is.null(meta)) {
+        strongAlgo <- meta$remoteAlgorithm
+        haveStrong <- !is.null(strongAlgo) && nzchar(strongAlgo) &&
+          !identical(strongAlgo, "etag-opaque") &&
+          !is.null(meta$remoteHash) && isTRUE(nzchar(meta$remoteHash))
+
+        recAlgo <- if (haveStrong) strongAlgo else "etag"
+        recHash <- if (haveStrong) meta$remoteHash else meta$etag
+        ## Vouch only for a file of the size the server reports. dlGeneric() already refuses a
+        ## body shorter than its Content-Length; a mismatch here means the remote changed since.
+        remoteSize <- suppressWarnings(as.numeric(meta$fileSize))[1L]
+        localSize <- file.size(dlFile[[1L]])
+        if (!is.na(remoteSize) && !isTRUE(remoteSize == localSize)) recHash <- NULL
+
+        if (!is.null(recHash) && isTRUE(nzchar(recHash))) {
+          sidecar <- makeRemoteHashFile(ctx$url, ctx$destinationPath,
+                                        basename(dlFile[[1L]]), "")
+          # makeRemoteHashFile() will not overwrite, so clear a stale one first
+          if (file.exists(sidecar)) unlink(sidecar)
+          makeRemoteHashFile(ctx$url, ctx$destinationPath, basename(dlFile[[1L]]),
+                             recHash, algorithm = recAlgo, write = TRUE,
+                             etag = if (haveStrong) meta$etag else NULL, size = localSize)
+        }
+      }
+    }
+  }
+
   ctx$downloadResult <- downloadFileResult
   ctx
 }
@@ -1040,6 +1192,15 @@ pp_link_to_destination <- function(ctx) {
           messagePreProcess("... linking to getOption('reproducible.destinationPathShared')...",
                             verbose = ctx$verbose)
           hardLinkOrCopy(from, to, verbose = ctx$verbose)
+          # An archive's shared dir keeps its own CHECKSUMS.txt -- the root index is
+          # never consulted for archive contents -- so record what was just linked.
+          if (!isNULLorNA(ctx$archive)) {
+            linked <- to[file.exists(to)]
+            if (length(linked))
+              appendChecksumsTable(checkSumFilePath = identifyCHECKSUMStxtFile(riP),
+                                   filesToChecksum = linked, destinationPath = riP,
+                                   append = TRUE, verbose = ctx$verbose - 1L)
+          }
         } else {
           messagePreProcess("Skipping copy from destinationPathShared; all files present",
                             verbose = ctx$verbose)
@@ -1100,7 +1261,9 @@ pp_finalize <- function(ctx) {
         checkSumFilePath = csfp,
         filesToChecksum  = basename2(unique(filesToChecksum)),
         destinationPath  = csp,
-        append           = needChecksums >= 2L
+        append           = needChecksums >= 2L,
+        verbose          = ctx$verbose,
+        archive          = ctx$archive
       )
     }
     if (!is.null(ctx$reproducible.inputPaths) && needChecksums != 3L) {
@@ -1109,7 +1272,8 @@ pp_finalize <- function(ctx) {
         filesToChecksum  = unique(filesToChecksum),
         destinationPath  = ctx$destinationPath,
         append           = needChecksums == 2L,
-        verbose          = ctx$verbose - 1L
+        verbose          = ctx$verbose - 1L,
+        archive          = ctx$archive
       )
     }
   }
@@ -1193,6 +1357,23 @@ pp_finalize <- function(ctx) {
   filesize = character(),
   algorithm = character()
 )
+
+## The text recorded in the url ledger for a dlFun download that has no url.
+.dlFunLabel <- function(dlFun) {
+  txt <- if (is.function(dlFun)) "<function>" else deparse1(dlFun, width.cutoff = 500L)
+  paste0("dlFun: ", substr(txt, 1L, 300L))
+}
+
+## The text recorded in the url ledger for a local file read with no url: the archive if
+## one is given (the file to copy), else the targetFile; NULL (nothing recorded) if neither.
+.localFileLabel <- function(archive, targetFile, destinationPath) {
+  f <- if (length(archive[!is.na(archive)])) archive else targetFile
+  f <- f[!is.na(f) & nzchar(f)]
+  if (!length(f)) return(NULL)
+  rel <- !isAbsolutePath(f)
+  f[rel] <- file.path(destinationPath, f[rel])
+  paste0("local:", normPath(f))
+}
 
 #' Decide how to materialize a captured `dlFun` expression
 #'
@@ -1587,7 +1768,9 @@ isGoogleDownloadURL <- function(url) {
     }
     # do a check here that destinationPath is already the destinationPathShared
     #   need to emulate the above behaviour
-    reproducible.inputPaths <- .getDestinationPathShared()
+    # `otherPaths` is already this request's shared dir (archive-scoped when there is
+    # an archive); re-reading the option here would compare against the root.
+    reproducible.inputPaths <- otherPaths
     if (!is.null(reproducible.inputPaths)) {
       reproducible.inputPaths <- normPath(reproducible.inputPaths)
     }
@@ -1608,6 +1791,22 @@ isGoogleDownloadURL <- function(url) {
   )
 }
 
+## TRUE where `to` already holds byte-identical content to `from`. Size splits almost
+## every non-match without reading anything; only the survivors are digested.
+.sameFileContent <- function(from, to) {
+  same <- rep(FALSE, length(to))
+  if (!length(to)) return(same)
+  ok <- file.exists(from) & file.exists(to) & !dir.exists(from) & !dir.exists(to)
+  if (!any(ok)) return(same)
+  sameSize <- rep(FALSE, length(to))
+  sameSize[ok] <- file.size(from[ok]) == file.size(to[ok])
+  for (i in which(sameSize))
+    same[i] <- isTRUE(tryCatch(
+      identical(.robustDigest(asPath(from[i])), .robustDigest(asPath(to[i]))),
+      error = function(e) FALSE))
+  same
+}
+
 #' Hardlink, symlink, or copy a file
 #'
 #' Attempt first to make a hardlink. If that fails, try to make
@@ -1620,6 +1819,8 @@ isGoogleDownloadURL <- function(url) {
 #'                 `to` can alternatively be the path to a single existing directory.
 #' @param symlink  Logical indicating whether to use symlink (instead of hardlink).
 #'                 Default `FALSE`.
+#' @param overwrite Logical. Only used when a link cannot be made and the file is copied
+#'   instead: passed to [file.copy()], so `TRUE` replaces an existing `to`.
 #' @inheritParams prepInputs
 #' @seealso [file.link()], [file.symlink()], [file.copy()].
 #'
@@ -1675,6 +1876,45 @@ isGoogleDownloadURL <- function(url) {
 #' }
 linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
                        verbose = getOption("reproducible.verbose", 1)) {
+  ## A file that is already at its destination cannot be linked or copied onto
+  ## itself; file.copy() errors with "file can not be copied both 'from' and
+  ## 'to'". This has to be decided per element: `from` and `to` are parallel
+  ## vectors, and a single call routinely mixes self-referential pairs with real
+  ## ones -- e.g. when some of the needed files are already in
+  ## `getOption("reproducible.inputPaths")` and others are not.
+  ## The previous guard was `!all(normPath(to) %in% normPath(from))`, which is
+  ## (a) set membership rather than pairwise, so it could also skip a legitimate
+  ## copy whose `to` happened to equal some unrelated `from`, and (b)
+  ## all-or-nothing, so any mixed vector fell straight through to file.copy().
+  selfRef <- normPath(from) == normPath(to)
+  if (any(selfRef)) {
+    messagePreProcess(
+      singularPlural(c("File is", "Files are"), l = from[selfRef]),
+      " already at the destination:\n", paste(to[selfRef], collapse = "\n"),
+      "\n", messageNoCopyMade, verbose = verbose)
+    if (all(selfRef))
+      return(TRUE)
+    from <- from[!selfRef]
+    to <- to[!selfRef]
+  }
+
+  ## A directory in `from` is only created at `to` below; it is never linked itself. Its
+  ## files must be added here, or `to` is left an empty directory while this reports
+  ## success. An ESRI file geodatabase (`x.gdb/`) is such a target (TSA02, 2026-10-04).
+  fromIsDir <- dir.exists(from)
+  if (any(fromIsDir)) {
+    inDirs <- lapply(which(fromIsDir), function(i) {
+      inDir <- list.files(from[i], recursive = TRUE, all.files = TRUE, no.. = TRUE)
+      list(from = file.path(sub("/+$", "", from[i]), inDir),
+           to = file.path(sub("/+$", "", to[i]), inDir))
+    })
+    fromInDirs <- unlist(lapply(inDirs, `[[`, "from"))
+    toInDirs <- unlist(lapply(inDirs, `[[`, "to"))
+    isNew <- !normPath(fromInDirs) %in% normPath(from)
+    from <- c(from, fromInDirs[isNew])
+    to <- c(to, toInDirs[isNew])
+  }
+
   existsLogical <- file.exists(from)
   existsTo <- file.exists(to)
 
@@ -1682,8 +1922,7 @@ linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
   fromCollapsed <- paste(from, collapse = "\n")
   result <- TRUE
 
-  ## if the filename is the same, you can't copy from self to self
-  if (!all(normPath(to) %in% normPath(from))) {
+  if (length(from)) {
     if (any(existsLogical)) {
       toDirs1 <- unique(dirname(to))
       dirDoesntExist1 <- !dir.exists(toDirs1)
@@ -1695,7 +1934,7 @@ linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
       ## So, identify the dirs in the `from`, and those ones will also be dirs in `to`
       fromDirs <- dir.exists(from)
       toDirs2 <- to[fromDirs]
-      dirDoesntExist2 <- rep(TRUE, length(toDirs2))
+      dirDoesntExist2 <- !dir.exists(toDirs2)
 
       if (any(dirDoesntExist1) || any(dirDoesntExist2)) {
         needCreate <- unique(c(toDirs1[dirDoesntExist1], toDirs2[dirDoesntExist2]))
@@ -1707,15 +1946,48 @@ linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
       isDir <- dir.exists(to)
       dups <- duplicated(from)
 
-      if (any(existsTo)) {
-        unlink(to[existsTo])
-      }
+      ## A target that already holds exactly these bytes is left alone. Unlinking and
+      ## re-linking it would give the same content a NEW inode, which strands every other
+      ## path hardlinked to the old one as a private copy -- and buys nothing, since the
+      ## bytes are identical. It matters most when `to` is a shared store: extracting an
+      ## archive into `destinationPathShared` used to overwrite the copy every other
+      ## destination was sharing, so one 0.78 GB input collected three inodes in twenty
+      ## minutes, each orphaned at nlink = 1.
+      keepTo <- rep(FALSE, length(to))
+      canCompare <- existsTo & !isDir
+      if (any(canCompare))
+        keepTo[canCompare] <- .sameFileContent(from[canCompare], to[canCompare])
+      if (any(keepTo))
+        messagePreProcess(sum(keepTo), " file(s) already present at the destination and ",
+                          "identical; keeping ", singularPlural(c("it", "them"), l = which(keepTo)),
+                          verbose = verbose - 1)
+
+      ## A target that is replaced is never unlinked first. Other processes may be reading
+      ## it (two FireSense workers on one input, 2026-09-29: one saw "The file does not
+      ## exist" between the other's unlink and its link). The new file is made under a
+      ## temporary name beside `to` and renamed over it, which replaces it in one step on one file system:
+      ## `to` always names the old file or the new one.
+      linkable <- !dups & !isDir & !keepTo
+      replace <- existsTo & !keepTo & linkable
+      dest <- to
+      if (any(replace))
+        dest[replace] <- vapply(to[replace], function(x)
+          tempfile(pattern = paste0(".", basename(x), "."), tmpdir = dirname(x)), character(1))
       # Try hard link first -- the only type that R deeply recognizes
-      result <- captureWarningsToAttr(
-        file.link(from[!dups & !isDir], to[!dups & !isDir])
+      ## file.link() ERRORS on zero-length input ("no files to link from") rather than
+      ## returning logical(0), so a set that is all directories -- or, now, all already
+      ## present -- must not reach it.
+      linked <- if (!any(linkable)) logical(0) else captureWarningsToAttr(
+        file.link(from[linkable], dest[linkable])
       )
-      warns <- attr(result, "warning")
-      attr(result, "warning") <- NULL
+      warns <- attr(linked, "warning")
+      ## `result` must be one element per `from`/`to`: everything below indexes `from[!result]`.
+      ## It used to be only as long as the linkable subset, so when links failed the index was
+      ## recycled over ALL files and file.copy() also received pairs that were kept (`keepTo`).
+      ## A kept target that is a hard link of its source is then copied onto itself, and
+      ## file.copy() truncates both to 0 bytes (FireSense 2026-09-23: a cached terra raster).
+      result <- rep(TRUE, length(from))
+      result[linkable] <- as.logical(linked)
 
       if (isTRUE(all(result))) {
         messagePreProcess("Hardlinked ", hardlinkOrSymlinkMessagePrefix, ":", verbose = verbose)
@@ -1747,7 +2019,7 @@ linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
       # On *nix types -- try symlink
       if (isFALSE(all(result)) && isTRUE(symlink)) {
         if (!isWindows()) {
-          result <- suppressWarnings(file.symlink(from[!result], to[!result]))
+          result <- suppressWarnings(file.symlink(from[!result], dest[!result]))
           if (isTRUE(all(result))) {
             messagePreProcess("Symlinked", hardlinkOrSymlinkMessagePrefix, verbose = verbose)
             messagePreProcess("\n", toCollapsed, "\n",
@@ -1770,10 +2042,20 @@ linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
           fromMess <- c(head(fromCollapsed[!result]), tail(fromCollapsed[!result]))
           toMess <- c(head(toCollapsed[!result], 24), "... (omitting many)", tail(toCollapsed[!result], 24))
         }
-        result2 <- try(file.copy(from[!result], to[!result], overwrite = overwrite))
+        result2 <- try(file.copy(from[!result], dest[!result], overwrite = overwrite))
         if (is(result2, "try-error")) {
           stop("Failed to copy file(s) to destination: ",
                attr(result2, "condition")$message)
+        }
+        ## file.copy() returns FALSE, with only a warning, when a write fails part-way (a full
+        ## disk, a quota) and leaves the short copy behind. A copy onto an existing `to` that
+        ## was not to be overwritten is also FALSE; that one is left as it was.
+        failedCopy <- !result2 & !(existsTo[!result] & !overwrite)
+        if (any(failedCopy)) {
+          bad <- dest[!result][failedCopy]
+          unlink(bad)
+          stop("Failed to copy file(s) to destination (is the disk full?):\n  ",
+               paste(to[!result][failedCopy], collapse = "\n  "), call. = FALSE)
         }
 
         toMessCollapsed <- paste(toMess, collapse = "\n")
@@ -1784,12 +2066,29 @@ linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
                           singularPlural(c("was", "were"), l = fromMess)," created at:\n",
                           toMessCollapsed, verbose = verbose)
       }
+      if (any(replace)) {
+        made <- replace & file.exists(dest)
+        placed <- rep(FALSE, length(to))
+        placed[made] <- vapply(which(made), function(i) .renameOver(dest[i], to[i]), logical(1))
+        unlink(dest[made & !placed]) # a temporary that could not be placed
+        if (any(made & !placed)) result <- FALSE
+      }
     } else {
       messagePreProcess("File ", fromCollapsed, " does not exist. Not copying.", verbose = verbose)
       result <- FALSE
     }
   }
   return(result)
+}
+
+## Rename `from` over `to`, which may exist. On POSIX, and on the file systems Windows
+## renames over, the path is never missing. Where an existing `to` blocks the rename (Windows,
+## some network file systems) the old file is removed and the rename retried; that leaves a
+## short gap, but only where a one-step replace is not on offer.
+.renameOver <- function(from, to) {
+  if (isTRUE(suppressWarnings(file.rename(from, to)))) return(TRUE)
+  unlink(to)
+  isTRUE(suppressWarnings(file.rename(from, to)))
 }
 
 #' @keywords internal
@@ -1869,7 +2168,9 @@ linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
           checkSumFilePath = checkSumFilePath,
           filesToChecksum = unique(filesToChecksum),
           destinationPath = destinationPath,
-          append = needChecksums >= 2
+          append = needChecksums >= 2,
+          verbose = verbose,
+          archive = archive
         )
         needChecksums <- 0
       }
@@ -2231,13 +2532,46 @@ setupArchive <- function(archive, destinationPath) {
   archive
 }
 
-runChecksums <- function(destinationPath, checkSumFilePath, filesToCheck, verbose) {
-  reproducible.inputPaths <- .getDestinationPathShared()
-  if (!is.null(reproducible.inputPaths)) {
-    reproducible.inputPaths <- checkPath(reproducible.inputPaths, create = TRUE)
+# Files extracted from an archive are only meaningful together with that archive.
+# Every ClimateNA tile zip contains `Year_1991MSY/CMD_sm.asc`; a shared store keyed
+# by that archive-relative name alone handed tile 55 the file extracted from tile 34
+# (one inode, 32 hardlinks across seven projects). So a request that involves an
+# archive uses its own directory inside destinationPathShared,
+# `<shared>/<archive stem>/`, holding the archive, whatever was extracted from it,
+# and their CHECKSUMS.txt. Requests for plain files keep using the shared root.
+.sharedDirsFor <- function(sharedRoots, archive) {
+  if (is.null(sharedRoots) || isNULLorNA(archive)) return(sharedRoots)
+  stem <- tools::file_path_sans_ext(basename2(archive[1]), compression = TRUE)
+  file.path(sharedRoots, stem)
+}
+
+# A shared root populated before archive scoping holds the archive flat at
+# `<shared>/<archive>`. Bring it into the scoped dir once so the download is still
+# reused. Flat *extracted* files are deliberately left where they are: nothing
+# records which archive they came from, which is the defect being fixed.
+.migrateFlatArchive <- function(sharedRoot, sharedDir, archive, verbose) {
+  flat <- file.path(sharedRoot, basename2(archive[1]))
+  scoped <- file.path(sharedDir, basename2(archive[1]))
+  if (!file.exists(flat) || file.exists(scoped)) return(invisible(FALSE))
+  hardLinkOrCopy(flat, scoped, verbose = verbose - 1L)
+  appendChecksumsTable(checkSumFilePath = identifyCHECKSUMStxtFile(sharedDir),
+                       filesToChecksum = scoped, destinationPath = sharedDir,
+                       append = TRUE, verbose = verbose - 1L, archive = archive)
+  invisible(TRUE)
+}
+
+runChecksums <- function(destinationPath, checkSumFilePath, filesToCheck, verbose,
+                         archive = NULL) {
+  sharedRoots <- .getDestinationPathShared()
+  if (!is.null(sharedRoots)) {
+    sharedRoots <- checkPath(sharedRoots, create = TRUE)
+    sharedRoots <- path.expand(sharedRoots)
   }
-  if (!is.null(reproducible.inputPaths)) {
-    reproducible.inputPaths <- path.expand(reproducible.inputPaths)
+  reproducible.inputPaths <- .sharedDirsFor(sharedRoots, archive)
+  if (!identical(reproducible.inputPaths, sharedRoots)) {
+    reproducible.inputPaths <- checkPath(reproducible.inputPaths, create = TRUE)
+    Map(.migrateFlatArchive, sharedRoots, reproducible.inputPaths,
+        MoreArgs = list(archive = archive, verbose = verbose))
   }
 
   destinationPathUser <- NULL
@@ -2330,6 +2664,75 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
   )
 }
 
+#' Where a download is written before it is moved into `destinationPath`
+#'
+#' A hidden folder inside `destinationPath`, not under [tempdir2()]. On an HPC node `tempdir()`
+#' can be a small tmpfs (500 MB on the GPSC), so a multi-GB download staged there was cut short;
+#' on the same file system as its destination the finished file is also hard-linked into place
+#' rather than copied a second time. Falls back to [tempdir2()] when there is no
+#' `destinationPath` or the folder cannot be made. The caller removes it.
+#' @param destinationPath The folder the download is for, or `NULL`.
+#' @return The path of an existing, empty folder.
+#' @keywords internal
+#' @noRd
+.downloadStagingDir <- function(destinationPath) {
+  if (length(destinationPath) == 1L && !is.na(destinationPath) && nzchar(destinationPath)) {
+    d <- file.path(destinationPath, paste0(".reproducibleDownload_", rndstr(1, 8)))
+    if (isTRUE(dir.create(d, recursive = TRUE, showWarnings = FALSE))) return(normPath(d))
+  }
+  tempdir2(rndstr(1, 6))
+}
+
+#' The sidecars that still vouch for `localFile`
+#'
+#' A sidecar vouches only for a file of the size it recorded. One written before sizes were
+#' recorded is checked against the server's size, but only while the server still reports the
+#' sidecar's ETag or digest (a changed remote says nothing about the local copy); the size is
+#' then added to it. Where the size cannot be known (no record; remote unreachable, changed, or
+#' Google Drive) the sidecar is trusted, as before.
+#'
+#' A sidecar whose size does not match is removed, with `localFile`'s rows in the CHECKSUMS.txt
+#' beside it and in `destinationPath`: those rows were written from the same wrong file, and would
+#' otherwise report it as present and correct.
+#' @return The subset of `sidecars` that vouch for `localFile`.
+#' @keywords internal
+#' @noRd
+.trustedSidecars <- function(sidecars, localFile, url = NULL,
+                             destinationPath = dirname(localFile)) {
+  localSize <- file.size(localFile)
+  if (is.na(localSize)) return(sidecars)
+  ok <- vapply(sidecars, function(sc) {
+    parsed <- .parseRemoteHashFile(sc)
+    if (is.null(parsed)) return(TRUE)
+    if (length(parsed$size) == 1L && !is.na(parsed$size)) return(isTRUE(parsed$size == localSize))
+    u <- if (!is.null(parsed$url) && nzchar(parsed$url)) parsed$url else url
+    if (is.null(u) || !nzchar(u) || grepl("^file://", u) ||
+        isGoogleDriveURL(u) || isGoogleID(u)) return(TRUE)
+    meta <- tryCatch(getRemoteMetadata(url = u), error = function(e) NULL)
+    remoteSize <- suppressWarnings(as.numeric(meta$fileSize))[1L]
+    if (is.null(meta) || is.na(remoteSize)) return(TRUE)
+    sameVersion <- (!is.null(parsed$etag) && identical(meta$etag, parsed$etag)) ||
+      (!is.null(meta$remoteHash) && identical(tolower(parsed$hash), tolower(meta$remoteHash)))
+    if (!isTRUE(sameVersion)) return(TRUE)
+    if (remoteSize != localSize) return(FALSE)
+    cat(paste0("size:", format(localSize, scientific = FALSE)), file = sc, sep = "\n",
+        append = TRUE)
+    TRUE
+  }, logical(1))
+  for (sc in sidecars[!ok]) {
+    unlink(sc)
+    csfs <- identifyCHECKSUMStxtFile(c(dirname(sc), destinationPath))
+    rels <- c(basename(localFile), makeRelative(localFile, destinationPath))
+    for (i in which(!duplicated(normPath(csfs))))
+      if (isTRUE(file.size(csfs[i]) > 0))
+        try(purgeChecksums(csfs[i], rels[i]), silent = TRUE)
+  }
+  if (any(!ok))
+    messagePreProcess("Local file ", localFile, " is not the size its .hash sidecar recorded; ",
+                      "downloading it again", verbose = getOption("reproducible.verbose", 1))
+  sidecars[ok]
+}
+
 #' Find any remote-hash sidecar files for a given basename across one or more
 #' directories. Returns absolute paths of non-empty sidecars.
 #' @keywords internal
@@ -2383,6 +2786,207 @@ linkOrCopyUpdateOnly <- function(from, to, verbose) {
 messageChecksummingAllFiles <- "Checksumming all files in archive"
 
 
+
+## Serialise stash population for one input.
+##
+## Callers each have their own `destinationPath`; `destinationPathShared` is the one thing
+## they all write to, and filling it for a single input takes several steps -- read
+## CHECKSUMS.txt, download, extract, hardlink the results in, append the rows. Nothing
+## stopped N processes from running those steps interleaved, and two things went wrong as
+## a result. Every worker read the stash before any of them had written it, so every
+## worker downloaded and extracted its own copy and kept it: in production, 15 workers on
+## one 0.78 GB input left 84 paths across 34 inodes, which is the opposite of what a
+## shared stash is for. And a worker could read the stash mid-write, matching a
+## CHECKSUMS.txt row whose file was not linked in yet; preProcess then redirected
+## `destinationPath` at the stash and failed with "No archive exists with filename:
+## <stash>/x.zip".
+##
+## The key is the input, not a digest of an unknown result -- unlike the Cache lock, the
+## file names here are known before the work starts -- so different inputs never wait on
+## each other. It is locked with acquireLockFile(), as the Cache lock is, at a path under the
+## shared root rather than CacheStorageDir().
+##
+## Lock files live in a hidden directory at the shared root. Hidden, because Checksums()
+## lists the stash with `list.files()`, which would otherwise checksum the locks.
+.stashLockDir <- function(sharedRoot) {
+  file.path(sharedRoot[1], ".stashLocks")
+}
+
+## The identity of the thing being fetched into the stash: the archive if there is one
+## (the stash is scoped per archive by .sharedDirsFor()), otherwise the target file.
+## NULL means there is nothing shared to serialise on, so the caller runs unlocked.
+.stashLockKey <- function(ctx) {
+  sharedRoot <- .getDestinationPathShared()
+  if (is.null(sharedRoot)) return(NULL)
+  nm <- if (!isNULLorNA(ctx$archive)) basename2(ctx$archive[1]) else
+    if (!is.null(ctx$targetFile)) basename2(ctx$targetFile[1]) else
+      if (!is.null(ctx$url)) basename2(ctx$url[1]) else NULL
+  if (is.null(nm) || !nzchar(nm)) return(NULL)
+  list(dir = .stashLockDir(sharedRoot), name = nm)
+}
+
+.stashLockPath <- function(key) {
+  checkPath(key$dir, create = TRUE)
+  ## The digest keeps the file name bounded and legal while staying one-to-one with the
+  ## input; the readable prefix is there so a stale lock can be identified by eye.
+  file.path(key$dir, paste0(substr(gsub("[^A-Za-z0-9._-]", "_", key$name), 1, 60),
+                            "_", .robustDigest(key$name), ".lock"))
+}
+
+## A nested prepInputs() for the same input does not wait on itself: filelock counts a lock
+## this process already holds.
+.withStashLock <- function(key, expr,
+                           timeout = getOption("reproducible.stashLockTimeout", 60 * 60 * 1000),
+                           verbose = getOption("reproducible.verbose")) {
+  lp <- tryCatch(.stashLockPath(key), error = function(e) NULL)
+  if (is.null(lp) || !requireNamespace("filelock", quietly = TRUE)) return(force(expr))
+
+  lck <- tryCatch(acquireLockFile(lp, timeout = timeout, verbose = verbose), error = function(e) NULL)
+  if (is.null(lck)) {
+    ## Never fail or hang a run on the lock: without it the worst case is the duplication
+    ## that happened before it existed. This is also what breaks the one deadlock this
+    ## could otherwise create -- a dlFun that itself calls prepInputs for a second input,
+    ## in the opposite order to another process.
+    messagePreProcess("could not acquire the shared-input lock at ", lp,
+                      "; proceeding unsynchronised", verbose = verbose - 1)
+    return(force(expr))
+  }
+  on.exit(try(releaseLockFile(lck), silent = TRUE), add = TRUE)
+  force(expr)
+}
+
+## purge = 7: download this call's inputs again.
+##
+## "Delete the file and re-run" is not something a user can be asked to do: with
+## `destinationPathShared` set there are two local copies -- the shared stash and the link or
+## copy in `destinationPath` -- and a stale one left in either is found and reused. So the
+## files this call downloads or extracts (the archive, the target and what is extracted with
+## it; never a directory, never another input's files) are fetched afresh, from nothing, into
+## a scratch directory inside `destinationPath`, then swapped into every local copy.
+##
+## The old copies stay where they are until each is replaced by a rename (linkOrCopy()), so a
+## path is never missing: other processes read these files while this one downloads (two
+## FireSense workers on one input, 2026-09-29, when this moved the old copies aside and the
+## other worker's read of the target found nothing). A process still reading an old file keeps
+## its inode, and nothing is truncated in place. If the fetch fails, nothing has been touched.
+## Only then are the CHECKSUMS.txt rows of these files dropped, and the rest of preProcess()
+## records the fresh copies as it would for any file that is on disk but not listed. It runs
+## inside .withStashLock(), so no other process is filling the stash for this input meanwhile.
+.purgeRefresh <- function(ctx) {
+  purge <- ctx$purge
+  if (is.logical(purge)) purge <- as.integer(purge)
+  if (!isTRUE(purge == 7L)) return(ctx)
+
+  sharedRoots <- .getDestinationPathShared()
+  dirs <- unique(c(ctx$destinationPath, .sharedDirsFor(sharedRoots, ctx$archive)))
+  files <- .purgeRefreshFiles(ctx, dirs)
+  if (!length(files)) return(ctx)
+
+  paths <- unique(unlist(lapply(dirs, function(d) file.path(d, files))))
+  ## an archive stashed flat, before the stash was scoped per archive, is migrated back in
+  if (!is.null(sharedRoots) && !isNULLorNA(ctx$archive))
+    paths <- unique(c(paths, file.path(sharedRoots, basename2(ctx$archive[1]))))
+  paths <- paths[file.exists(paths) & !dir.exists(paths)]
+  if (!length(paths)) return(ctx) # nothing local to replace; the ordinary run downloads it
+
+  messagePreProcess("purge = 7: downloading again; the local copies stay until the new ones are ready:\n  ",
+                    paste(paths, collapse = "\n  "), verbose = ctx$verbose)
+
+  ## the fetch, as a first run in a directory of its own
+  dp <- ctx$destinationPath
+  staging <- file.path(dp, paste0(".purge7_", Sys.getpid(), "_", rndstr(1, 6)))
+  checkPath(staging, create = TRUE)
+  optsOld <- options(reproducible.destinationPathShared = NULL, reproducible.inputPaths = NULL)
+  on.exit({
+    options(optsOld)
+    unlink(staging, recursive = TRUE)
+  }, add = TRUE)
+  rebase <- function(x) if (isNULLorNA(x)) x else
+    moveAttributes(x, makeAbsolute(makeRelative(x, dp), staging))
+  sc <- ctx
+  sc$destinationPath <- staging
+  sc$targetFilePath <- rebase(ctx$targetFilePath)
+  sc$archive <- rebase(ctx$archive)
+  sc$checkSumFilePath <- identifyCHECKSUMStxtFile(staging)
+  sc$purge <- 0L
+  .ppFetch(sc)
+  options(optsOld)
+
+  fresh <- list.files(staging, recursive = TRUE, all.files = TRUE, no.. = TRUE)
+  fresh <- fresh[fresh != basename(sc$checkSumFilePath)]
+  csfs <- unique(identifyCHECKSUMStxtFile(c(dirs, sharedRoots)))
+  csfs <- csfs[file.exists(csfs)]
+  sidecarDirs <- unique(c(dirs, sharedRoots))
+  oldSidecars <- unlist(lapply(unique(basename2(files)), .findRemoteHashSidecars, dirs = sidecarDirs))
+
+  if (length(fresh)) {
+    for (d in dirs) {
+      placed <- hardLinkOrCopy(file.path(staging, fresh), file.path(d, fresh),
+                               verbose = ctx$verbose - 3L)
+      if (!isTRUE(all(placed)))
+        stop("purge = 7 could not place the downloaded file(s) in ", d)
+    }
+    ## rows and sidecars of the old copies; the fresh ones are recorded by the rest of preProcess()
+    for (csf in csfs) .removeChecksumsRows(csf, files)
+    newPaths <- unlist(lapply(dirs, function(d) file.path(d, fresh)))
+    unlink(setdiff(normPath(c(paths, oldSidecars)), normPath(newPaths)))
+  }
+
+  ctx$purge <- 6L # the fresh copies are in place: drop their rows, but there is nothing to fetch
+  ctx
+}
+
+## The files, relative to destinationPath, that this call downloads or extracts.
+.purgeRefreshFiles <- function(ctx, dirs) {
+  dp <- ctx$destinationPath
+  archive <- if (isNULLorNA(ctx$archive)) character() else makeRelative(ctx$archive, dp)
+  target <- ctx[["targetFile"]]
+  target <- target[!is.na(target) & nzchar(target)]
+  alsoExtract <- ctx$alsoExtract
+  similar <- "similar" %in% alsoExtract && length(target)
+  also <- alsoExtract[!is.na(alsoExtract) & nzchar(alsoExtract) &
+                        !alsoExtract %in% c("similar", "none", "all")]
+  sameStem <- function(x) filePathSansExt(basename2(x)) %in% filePathSansExt(basename2(target))
+
+  inArchive <- character()
+  if (length(archive)) {
+    local <- unlist(lapply(dirs, function(d) file.path(d, basename2(archive))))
+    local <- local[file.exists(local)]
+    if (length(local)) inArchive <- .listFilesInArchive(local[1])
+  }
+  extracted <- if (length(inArchive)) {
+    if (is.null(alsoExtract) || "all" %in% alsoExtract) inArchive else
+      unique(c(inArchive[inArchive %in% c(target, also) |
+                           basename2(inArchive) %in% basename2(c(target, also))],
+               intersect(.expandAlsoExtractPatterns(also, inArchive), inArchive),
+               if (similar) inArchive[sameStem(inArchive)]))
+  } else if (similar) {
+    unlist(lapply(dirs, function(d) {
+      f <- list.files(d, all.files = FALSE)
+      f[sameStem(f) & !dir.exists(file.path(d, f))]
+    }))
+  } else character()
+
+  unique(c(archive, target, also, extracted))
+}
+
+## Remove the CHECKSUMS.txt rows for `files`, keeping the file's own format.
+.removeChecksumsRows <- function(checkSumFilePath, files) {
+  cs <- try(read.table(checkSumFilePath, header = TRUE, stringsAsFactors = FALSE), silent = TRUE)
+  if (is(cs, "try-error") || !NROW(cs) || is.null(cs$file)) return(invisible(FALSE))
+  drop <- cs$file %in% files
+  if (any(drop)) writeChecksumsTable(cs[!drop, , drop = FALSE], checkSumFilePath, dots = list())
+  invisible(any(drop))
+}
+
+## The copies of `files` in destinationPathShared, for messages that need to name them.
+.sharedCopiesOf <- function(files, archive = NULL) {
+  sharedRoots <- .getDestinationPathShared()
+  if (is.null(sharedRoots) || !length(files)) return(character())
+  dirs <- unique(c(.sharedDirsFor(sharedRoots, archive), sharedRoots))
+  p <- unlist(lapply(dirs, function(d) file.path(d, basename2(files))))
+  unique(p[file.exists(p)])
+}
 
 # may already have been changed above
 copyFromDPtoReproducibleIPs <- function(targetFilePath, destinationPathUser, destinationPath,

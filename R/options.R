@@ -41,8 +41,12 @@
 #'     script) to use a persistent cache.
 #'   }
 #'   \item{`cacheSaveFormat`}{
-#'     Default: `"rds"`. What save format to use; currently, `"qs"` (which will use
-#'     `qs2` package as of `reproducible` version ">= 2.1.3"), `"qs2"`, or `"rds"`.
+#'     Default: `NULL`, meaning the user has not chosen a format. New cache entries
+#'     are still saved as `"rds"`, but an existing entry is read in whatever format
+#'     it is already stored in on disk, and is never converted. Set explicitly to
+#'     `"qs"` (which will use the `qs2` package as of `reproducible` version
+#'     ">= 2.1.3"), `"qs2"`, or `"rds"` to force new entries to that format and to
+#'     convert an existing entry to it the next time it is read.
 #'   }
 #'   \item{`cacheSpeed`}{
 #'     Default `"slow"`. One of `"slow"` or `"fast"` (1 or 2).
@@ -60,12 +64,26 @@
 #'     remote round-trip on every call (the pre-3.0.0.9050 behaviour); use
 #'     this if the upstream file may change and you need to detect that.
 #'     Removing the `<file>_*.hash` sidecar also forces a re-check.
+#'
+#'     This governs both kinds of sidecar. A sidecar recording a content hash
+#'     (an ETag that is an md5/sha1/sha256) is re-checked by comparing that hash
+#'     to what the server now advertises. A sidecar recording an *opaque* ETag
+#'     — one the server generates however it likes, as
+#'     `raw.githubusercontent.com` does — is re-checked with a conditional
+#'     `If-None-Match` request, which costs one HTTP round-trip and no body
+#'     transfer. If the remote cannot be reached, the local file is used rather
+#'     than re-downloaded, so re-checking stays safe offline.
+#'
+#'     Note that a re-check reports what the *server's edge* currently serves.
+#'     A CDN may answer `304 Not Modified` for a file that has already changed
+#'     upstream until its own cache expires (5 minutes, for GitHub raw).
 #'   }
 #'   \item{`conn`}{
 #'     Default: `NULL`. Sets a specific connection to a database, e.g.,
 #'     `dbConnect(drv = RSQLite::SQLite())` or `dbConnect(drv = RPostgres::Postgres()`.
 #'     For remote database servers, setting one connection may be far faster than using
 #'     `drv` which must make a new connection every time.
+#'     If set, `Cache()` uses the DBI backend, whatever `useDBI` is (see `useDBI`).
 #'   }
 #'   \item{`destinationPath`}{
 #'     Default: `NULL`. Used in [prepInputs()] and [preProcess()].
@@ -79,12 +97,35 @@
 #'     via [messagePreProcess()] (which the calling app can timestamp). In a
 #'     dynamic terminal the native in-place bar is used and this has no effect.
 #'   }
+#'   \item{`download.resumeTries`}{
+#'     Default: `5L`. When a single-stream download ends before the server's
+#'     `Content-Length` (the connection dropped part-way through the body) and the
+#'     server advertises `Accept-Ranges: bytes`, [dlGeneric()] asks for the rest
+#'     with `Range: bytes=<bytes received>-`, one connection at a time, and appends
+#'     it to the partial file. This is the maximum number of such requests per
+#'     download. A server that answers `200` instead of `206 Partial Content` is
+#'     not appended to; the download then fails as before. `0` turns resuming off.
+#'   }
 #'   \item{`drv`}{
-#'     Default: `RSQLite::SQLite()`. Sets the default driver for the backend database system.
-#'     Only tested with `RSQLite::SQLite()` and `RPostgres::Postgres()`.
+#'     Default: `NULL`, i.e., `RSQLite::SQLite()` when `useDBI` is `TRUE`. Sets the driver for the
+#'     backend database system. Only tested with `RSQLite::SQLite()` and `RPostgres::Postgres()`.
+#'     If set, `Cache()` uses the DBI backend, whatever `useDBI` is (see `useDBI`).
 #'   }
 #'   \item{dryRun}{
-#'     Default: `FALSE`.
+#'     Default: `FALSE`. Digest the arguments and report on the closest previous
+#'     call, but neither evaluate nor save. Returns that digest invisibly; pass
+#'     it to [whyNoCacheHit()] to be told which element differs.
+#'   }
+#'   \item{`stopOnCacheMiss`}{
+#'     Default: `FALSE`. The sticky form of [whyNoCacheHitOnce()], which is
+#'     usually what you want: that arms the same check for one miss and is spent
+#'     by it, so there is nothing to remember to switch off. Set this option only
+#'     to keep the check on for a whole session (CI, say). When `TRUE`, the first
+#'     call that fails to reuse the cache *and* has an earlier call of the same
+#'     function to compare against stops the run, after printing the
+#'     element-by-element difference ([whyNoCacheHit()]). A miss with nothing to
+#'     compare against is new work, not a slip, and never fires. A number `k`
+#'     fires only when the closest earlier call differs in at most `k` elements.
 #'   }
 #'   \item{`fileBackedAnchors`}{
 #'     Default: `NULL`. A named list of "anchor" directories (e.g. the result of
@@ -121,6 +162,14 @@
 #'   \item{`gdalwarpThreads`}{
 #'     **Deprecated — do not use** (see `gdalwarp` above). Default: `2`.
 #'     Previously set `-wo NUM_THREADS=` for `gdalProject`.
+#'   }
+#'   \item{`gdriveAuthRetries`}{
+#'     Default: `6`. How many times a call to Google Drive is run again after a brief
+#'     failure: a timeout, a network or DNS error, a server (HTTP 5xx) error, or a failed
+#'     token refresh. The wait before each retry is 2 seconds times the attempt number
+#'     (about 42 seconds in all). A refused request (HTTP 403 or 404) and any other error are
+#'     not retried. `0` turns retrying off. It also sets how often [prepInputs()] retries a
+#'     configured Google identity before falling back to anonymous access.
 #'   }
 #'   \item{`gdriveNoAuth`}{
 #'     Default: `FALSE`. Used in [prepInputs()] and [preProcess()].
@@ -169,13 +218,12 @@
 #'   }
 #'   \item{`leaveOnDisk`}{
 #'     Default: `TRUE`. Used in [postProcess()].
-#'     When there is a `SpatRaster` object, should `postProcess` force any file-backed object,
-#'     to use the file-based, memory-safe tools within `terra` (by temporarily setting
-#'     `terraOption(memfrac = 0)`. Alternatively, if this is set to `FALSE`,
-#'     then `postProcess` will let `terra` decide on its own based on its internal
-#'     cues (largely based on `memfrac`, `maxmem` `terraOptions`). This will be ignored,
-#'     however, if the user has set the `terraOptions` away from its default of `0.5`. The default
-#'     increases predictability of whether the returned object is on disk or in memory.
+#'     When there is a `SpatRaster` object, should `postProcess` write its results to
+#'     disk, by temporarily setting `terraOptions(todisk = TRUE)`? This keeps large
+#'     rasters out of memory, at little cost in speed. If `FALSE`, `terra` decides on
+#'     its own (largely based on its `memfrac` and `memmax` options).
+#'     Separately, `postProcess` always raises a `memfrac` below 0.1 to 0.1 for the call, with
+#'     a warning, because lower values make `terra` very slow.
 #'   }
 #'   \item{`terraMemmax`}{
 #'     Default: `2` (gigabytes). Used in [postProcessTo()].
@@ -211,8 +259,9 @@
 #'     faster, depending on the objects.
 #'   }
 #'   \item{`overwrite`}{
-#'     Default: `FALSE`. Used in [prepInputs()], [preProcess()],
-#'     [downloadFile()], and [postProcess()].
+#'     Default: `FALSE`. Used in [prepInputs()] and [postProcess()] for the `writeTo` file.
+#'     It does not trigger re-downloading; use `purge = 7` (see the "Re-downloading" section
+#'     of [prepInputs()]).
 #'   }
 #'   \item{`parallel.cores`}{
 #'     Default: `NULL`, meaning `parallelly::freeCores()`. Degree of parallelism
@@ -307,16 +356,17 @@
 #'     Can be set using environment variable `R_REPRODUCIBLE_RASTER_READ`.
 #'   }
 #'   \item{`shapefileRead`}{
-#'     Default `NULL`. Used during `prepInputs` when reading a `.shp` file.
-#'     If `NULL`, it will use `sf::st_read` if `sf` package is available; otherwise,
-#'     it will use `raster::shapefile`
+#'     Default `"sf::st_read"`. Used during `prepInputs` when reading a `.shp` file.
+#'     If the `sf` or `DBI` package is not installed, `"terra::vect"` is used instead.
+#'     Set `"terra::vect"` to get a `SpatVector` regardless.
 #'   }
 #'   \item{`showSimilar`}{
 #'     Default `FALSE`. Passed to `Cache`.
 #'   }
 #'   \item{`showCachePreWarm`}{
-#'     Default `TRUE` (override with environment variable
-#'     `R_REPRODUCIBLE_SHOWCACHE_PREWARM`). When `TRUE`, a `Cache(showSimilar = TRUE)`
+#'     Default `interactive()` (override with environment variable
+#'     `R_REPRODUCIBLE_SHOWCACHE_PREWARM`): a batch run rarely calls `showCache()` again
+#'     after the pre-warm has finished. When `TRUE`, a `Cache(showSimilar = TRUE)`
 #'     call spawns a one-time background process (a fork; not on Windows) that
 #'     pre-scans the flat-file cache so the subsequent `showCache()`/`showSimilar`
 #'     lookup returns quickly for large caches. This is skipped automatically under
@@ -373,11 +423,12 @@
 #'   \item{`urlLog`}{
 #'     Default: `NULL`. Controls whether `prepInputs()` / `preProcess()` keep a
 #'     record of the files and web addresses (URLs) they download. `NULL` (the
-#'     default) records each download as a permanent tag on the matching cache
-#'     entry, which you can look up later with
-#'     `showCache(userTags = "reproducible.url")`; it keeps no in-session list.
-#'     `TRUE` additionally keeps an in-memory list for the current session, which
-#'     you can read with [prepInputsLog()] and empty with [clearUrlLog()].
+#'     default) and `TRUE` keep an in-memory list for the current session, which
+#'     you can read with [prepInputsLog()] and empty with [clearUrlLog()]; a
+#'     download made inside `Cache()` is also recorded as a permanent tag on the
+#'     matching cache entry, which you can look up later with
+#'     [urlLog()]. Code that downloads by other means records its downloads with
+#'     [logUrlAccess()]. The full description of the ledger is in [prepInputsLog()].
 #'     `FALSE` turns the recording off completely. Advanced: you may instead
 #'     supply an environment (records are appended to `env$records`, which you
 #'     own and manage) or a function (called once with each record).
@@ -430,6 +481,15 @@
 #'   \item{`useCloud`}{
 #'     Default `FALSE`. Passed to `Cache`.
 #'   }
+#'   \item{`useCOG`}{
+#'     Default `TRUE`. When `prepInputs` is given a web URL to a GeoTIFF and a spatial
+#'     argument (`to`, `cropTo` or `maskTo`), it reads only the part of the file it needs,
+#'     if the server provides the file as a Cloud Optimized GeoTIFF (COG). For a single
+#'     study area this is much faster than downloading the whole file. If a project uses
+#'     MANY different study areas with the same file, setting `FALSE` may be faster: the
+#'     full file is downloaded once, and each study area then runs its `postProcess`
+#'     steps on that local copy. See `prepInputsCOG()`.
+#'   }
 #'   \item{`useDBI`}{
 #'     Default: `FALSE`, i.e., the file-backed cache metadata backend, which writes
 #'     one small metadata file per `cacheId` alongside the cached object in
@@ -448,6 +508,12 @@
 #'     Default value can be overridden by setting environment variable
 #'     `R_REPRODUCIBLE_USE_DBI` to `"true"` or `"false"`.
 #'     As of version 0.3, the database backend is \pkg{DBI} instead of \pkg{archivist}.
+#'     Together with `drv` and `conn`, this picks one of three backends:
+#'     `useDBI = FALSE` and neither set: the file backend;
+#'     `useDBI = TRUE` and neither set: `SQLite`, in `cache.db` in the `cachePath`;
+#'     `drv` or `conn` set: that database (e.g., Postgres), whatever `useDBI` is.
+#'     `Cache()` then turns `useDBI` on, with a message. To go back to the file backend,
+#'     set `drv` and `conn` to `NULL` as well as `useDBI` to `FALSE`.
 #'   }
 #'   \item{`useGdown`}{
 #'     Default: `FALSE`. If a user provides a Google Drive url to `preProcess`/`prepInputs`,
@@ -558,6 +624,14 @@
 #'     Use this with caution, as some objects will have *many* `NA` values in their first
 #'     *many* elements
 #'   }
+#'   \item{`lockFileRemove`}{
+#'     Default: `TRUE`. Delete each lock file (e.g. `<cacheId>.lock` in the cache) when its lock is
+#'     released, so lock files exist only while in use. Needs a `filelock` whose `unlock()` has a
+#'     `remove` argument (PredictiveEcology/filelock >= 1.0.3.9002); with any other `filelock`, or on
+#'     Windows, the files are kept as before. Set it to `FALSE` while processes with an older
+#'     `filelock` share a cache or lock files with newer ones: an older `filelock` does not notice
+#'     that a file it waits on was deleted, so it could hold a lock at the same time as a newer one.
+#'   }
 #'   \item{`useragent`}{
 #'     Default: `"https://github.com/PredictiveEcology/reproducible"`.
 #'     User agent for downloads using this package.
@@ -569,17 +643,20 @@ reproducibleOptions <- function() {
     reproducible.cacheChaining = FALSE,
     reproducible.checkRemoteHash = FALSE,
     reproducible.cachePath = NULL,
-    reproducible.cacheSaveFormat = .rdsFormat,
+    reproducible.cacheSaveFormat = NULL,
     reproducible.cacheSpeed = "slow",
     reproducible.connecttimeout = 30L,              # seconds; single-stream connect/handshake cap (NOT the overall download timeout)
     reproducible.conn = NULL,
     reproducible.destinationPath = NULL,
+    reproducible.download.resumeTries = 5L,         # ranged requests to finish a single-stream download cut short
     reproducible.downloadProgressInterval = 2,      # seconds between streamed-download progress lines (non-dynamic sessions)
     reproducible.drv = NULL, # RSQLite::SQLite(),
     reproducible.dryRun = FALSE,
+    reproducible.stopOnCacheMiss = FALSE,
     reproducible.fileBackedAnchors = NULL, # named list of semantic project paths (e.g. SpaDES paths(sim)); used to store/restore file-backed object paths *relative* to a portable anchor
     reproducible.futurePlan = FALSE, # no effect as of 3.2.0; kept because downstream sets it
     reproducible.gdalwarpThreads = 2L,
+    reproducible.gdriveAuthRetries = 6L,
     reproducible.gdriveNoAuth = FALSE,
     reproducible.inputPath = file.path(tempdir(), "reproducible", "input"),
     reproducible.destinationPathShared = NULL,
@@ -588,6 +665,7 @@ reproducibleOptions <- function() {
     reproducible.inputPathsRecursive = FALSE, # deprecated alias for reproducible.destinationPathSharedRecursive
     reproducible.leaveOnDisk = TRUE,
     reproducible.length = Inf,
+    reproducible.lockFileRemove = TRUE,
     reproducible.terraMemmax = 2, # GB; chunked path is faster on high-RAM machines
 
     reproducible.memoisePersist = FALSE,
@@ -618,7 +696,7 @@ reproducibleOptions <- function() {
       "R_REPRODUCIBLE_SHOWCACHE_PREWARM",
       # Mirror useDBI: reflect a value already set (e.g. FALSE by tests/covr) so
       # reproducibleOptions() stays identical to options() (see test-misc.R).
-      default = getOption("reproducible.showCachePreWarm", TRUE),
+      default = getOption("reproducible.showCachePreWarm", interactive()),
       allowed = c("true", "false")
     )),
     reproducible.showSimilar = FALSE,
@@ -642,7 +720,7 @@ reproducibleOptions <- function() {
     ) |> as.logical()},
     reproducible.useGdown = FALSE,
     reproducible.useMemoise = FALSE, # memoise
-    reproducible.useragent = "https://github.com/PredictiveEcology/reproducible",
+    reproducible.useragent = .defaultUserAgent,
     # Formats for which a companion file is not a thing: archives, R
     #   serialisations, documents. Deliberately conservative -- `csv` is absent
     #   because OGR reads column types from a `.csvt` beside it, which is the

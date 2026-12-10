@@ -216,3 +216,117 @@ test_that(".stopGoogleDriveAccess surfaces the full URL and the original error",
   # ...and the original googledrive detail is preserved
   expect_error(reproducible:::.stopGoogleDriveAccess(id, err), "File not found")
 })
+
+test_that(".gdrivePrepareAuth: a transient probe failure is retried, not demoted to anonymous", {
+  skip_if_not_installed("googledrive")
+  withr::local_options(reproducible.gdriveNoAuth = NULL, gargle_oauth_email = "a@b.com",
+                       reproducible.gdriveAuthRetries = 1L)
+  withr::local_envvar(GOOGLEDRIVE_AUTH = "", GARGLE_SERVICE_ACCOUNT = "")
+  events <- character(); n <- 0L
+  testthat::local_mocked_bindings(.gdriveHasToken = function() FALSE)
+  testthat::local_mocked_bindings(
+    as_id = function(x) x,
+    drive_auth = function(...) { events <<- c(events, "auth"); invisible() },
+    drive_get = function(...) {                 # first probe: refresh/network blip; second: fine
+      n <<- n + 1L; events <<- c(events, paste0("probe", n))
+      if (n == 1L) stop("Failed to connect to oauth2.googleapis.com port 443: Timeout was reached")
+      invisible(TRUE)
+    },
+    drive_deauth = function(...) events <<- c(events, "deauth"),
+    .package = "googledrive")
+  expect_identical(suppressMessages(reproducible:::.gdrivePrepareAuth("u")), "token")
+  expect_identical(events, c("auth", "probe1", "auth", "probe2"))   # retried; never deauthorized
+})
+
+test_that(".gdrivePrepareAuth: a 403/404 denial is final -- no retry -- and is reported", {
+  skip_if_not_installed("googledrive")
+  withr::local_options(reproducible.gdriveNoAuth = NULL, gargle_oauth_email = "a@b.com",
+                       reproducible.gdriveAuthRetries = 2L)
+  withr::local_envvar(GOOGLEDRIVE_AUTH = "", GARGLE_SERVICE_ACCOUNT = "")
+  probes <- 0L
+  testthat::local_mocked_bindings(.gdriveHasToken = function() FALSE)
+  testthat::local_mocked_bindings(
+    as_id = function(x) x,
+    drive_auth = function(...) invisible(),
+    drive_get = function(...) { probes <<- probes + 1L; stop("Client error: (404) Not Found. File not found: u") },
+    drive_deauth = function(...) invisible(),
+    .package = "googledrive")
+  expect_identical(suppressMessages(reproducible:::.gdrivePrepareAuth("u")), "anon")
+  expect_identical(probes, 1L)
+  err <- tryCatch(reproducible:::.stopGoogleDriveAccess("u", simpleError("File not found: u")),
+                  error = function(e) conditionMessage(e))
+  expect_match(err, "Authenticated access was tried first and failed", fixed = TRUE)
+  expect_match(err, "gargle_oauth_email = 'a@b.com': Client error: (404)", fixed = TRUE)
+})
+
+test_that(".gdriveIsDenial separates 403/404 from transient failures", {
+  f <- reproducible:::.gdriveIsDenial
+  expect_true(f(simpleError("Client error: (404) Not Found")))
+  expect_true(f(simpleError("404 File not found")))
+  expect_true(f(simpleError("Client error: (403) Forbidden: insufficientPermissions")))
+  expect_false(f(simpleError("Failed to connect to oauth2.googleapis.com port 443: Timeout was reached")))
+  expect_false(f(simpleError("Server error: (503) Service Unavailable")))
+})
+
+test_that(".gdrivePrepareAuth: a transient exhaustion never deauthorizes the session", {
+  skip_if_not_installed("googledrive")
+  withr::local_options(reproducible.gdriveNoAuth = NULL, gargle_oauth_email = "a@b.com",
+                       reproducible.gdriveAuthRetries = 0L)
+  withr::local_envvar(GOOGLEDRIVE_AUTH = "", GARGLE_SERVICE_ACCOUNT = "")
+  events <- character()
+  testthat::local_mocked_bindings(.gdriveHasToken = function() FALSE)
+  testthat::local_mocked_bindings(
+    as_id = function(x) x,
+    drive_auth = function(...) { events <<- c(events, "auth"); invisible() },
+    drive_get = function(...) stop("Timeout was reached [oauth2.googleapis.com]"),
+    drive_deauth = function(...) events <<- c(events, "deauth"),
+    .package = "googledrive")
+  expect_identical(suppressMessages(reproducible:::.gdrivePrepareAuth("u")), "anon")
+  expect_identical(events, "auth")            # no deauth: LandR's later drive_ls() must not go anonymous
+  expect_false(isTRUE(reproducible:::.gdriveLastAuth$deauthed))
+  expect_false(reproducible:::.gdriveRestoreAuth())   # nothing to restore
+})
+
+test_that(".gdrivePrepareAuth: after a denial, .gdriveRestoreAuth() puts the email identity back", {
+  skip_if_not_installed("googledrive")
+  withr::local_options(reproducible.gdriveNoAuth = NULL, gargle_oauth_email = "a@b.com",
+                       reproducible.gdriveAuthRetries = 2L)
+  withr::local_envvar(GOOGLEDRIVE_AUTH = "", GARGLE_SERVICE_ACCOUNT = "")
+  events <- character()
+  testthat::local_mocked_bindings(.gdriveHasToken = function() FALSE)
+  testthat::local_mocked_bindings(
+    as_id = function(x) x,
+    drive_auth = function(...) { events <<- c(events, paste0("auth:", list(...)$email)); invisible() },
+    drive_get = function(...) stop("Client error: (404) Not Found. File not found: u"),
+    drive_deauth = function(...) events <<- c(events, "deauth"),
+    .package = "googledrive")
+  expect_identical(suppressMessages(reproducible:::.gdrivePrepareAuth("u")), "anon")
+  expect_identical(events, c("auth:a@b.com", "deauth"))   # denial: deauth once, no retry
+  expect_true(reproducible:::.gdriveRestoreAuth())
+  expect_identical(events, c("auth:a@b.com", "deauth", "auth:a@b.com"))
+  expect_false(isTRUE(reproducible:::.gdriveLastAuth$deauthed))
+})
+
+test_that(".gdrivePrepareAuth: an email with no cached token -> deauthorize before 'anon'", {
+  ## A public file read with gargle_oauth_email set but no token for it (e.g. a CI
+  ## runner): without the deauth, the anonymous read tried to authenticate again
+  ## and failed with "Can't get Google credentials".
+  skip_if_not_installed("googledrive")
+  withr::local_options(reproducible.gdriveNoAuth = NULL, gargle_oauth_email = "a@b.com")
+  withr::local_envvar(GOOGLEDRIVE_AUTH = "", GARGLE_SERVICE_ACCOUNT = "")
+  events <- character()
+  testthat::local_mocked_bindings(.gdriveHasToken = function() FALSE,
+                                  .gdriveRetryWait = function(attempt) stop("must not wait"))
+  testthat::local_mocked_bindings(
+    as_id = function(x) x,
+    drive_auth = function(...) {
+      events <<- c(events, "auth:email")
+      stop("Can't get Google credentials.\nAre you running googledrive in a non-interactive session?")
+    },
+    drive_get = function(...) { events <<- c(events, "probe"); invisible(TRUE) },
+    drive_deauth = function(...) events <<- c(events, "deauth"),
+    .package = "googledrive")
+  expect_identical(suppressMessages(reproducible:::.gdrivePrepareAuth("u")), "anon")
+  expect_identical(events, c("auth:email", "deauth"))   # tried once, then deauthorized
+  expect_null(reproducible:::.gdriveLastAuth$restoreEmail) # nothing to put back
+})

@@ -82,7 +82,32 @@ createCache <- function(cachePath = getOption("reproducible.cachePath"),
       )
     ), silent = TRUE)
   }
+  .ensureCacheIdIndex(conn, CacheDBTableName(cachePath, drv), cachePath)
   # )
+}
+
+## SQL literals of `x`, comma separated, quoted by the connection (for `IN (...)` and `= ...`)
+.sqlValues <- function(conn, x) paste(DBI::dbQuoteString(conn, as.character(x)), collapse = ", ")
+
+## An index on cacheId, so that a lookup of one entry does not read the whole table (a table
+## has about 11 rows per entry: 5.5 million rows for 500,000 entries). It is made with the table,
+## and once per session for a table made before the index existed. Failure (e.g., a read-only
+## database) only leaves lookups as slow as they were.
+.ensureCacheIdIndex <- function(conn, dbTabNam, cachePath) {
+  key <- paste0(normPath(cachePath), "|", dbTabNam)
+  if (isTRUE(.pkgEnv$cacheIdIndexed[[key]])) return(invisible(TRUE))
+  qry <- paste0("CREATE INDEX IF NOT EXISTS ", DBI::dbQuoteIdentifier(conn, paste0(dbTabNam, "_cacheId")),
+                " ON ", DBI::dbQuoteIdentifier(conn, dbTabNam), " (\"cacheId\")")
+  ok <- try({
+    res <- retry(retries = 15, exponentialDecayBase = 1.01, quote(DBI::dbSendStatement(conn, qry)))
+    DBI::dbClearResult(res)
+  }, silent = TRUE)
+  ok <- !is(ok, "try-error")
+  if (ok) {
+    if (is.null(.pkgEnv$cacheIdIndexed)) .pkgEnv$cacheIdIndexed <- list()
+    .pkgEnv$cacheIdIndexed[[key]] <- TRUE
+  }
+  invisible(ok)
 }
 
 #' Save an object to Cache
@@ -112,7 +137,7 @@ saveToCache <- function(cachePath = getOption("reproducible.cachePath"),
                         verbose = getOption("reproducible.verbose")) {
 
   # saveToCache can be coming from a few places, not just Cache
-  if (cacheSaveFormat %in% c(.qsFormat))
+  if (isTRUE(cacheSaveFormat %in% c(.qsFormat)))
     cacheSaveFormat <- getOption("reproducible.qsFormat", .qs2Format)
 
   if (useDBI()) {
@@ -186,11 +211,6 @@ saveToCache <- function(cachePath = getOption("reproducible.cachePath"),
     fs <- saveFilesInCacheFolder(cachePath = cachePath, obj, fts, cacheId = cacheId,
                                  cacheSaveFormat = cacheSaveFormat)
   }
-  if (isTRUE(getOption("reproducible.useMemoise"))) {
-    obj <- .unwrap(obj, cachePath, cacheId, drv, conn) # This takes time, but whether it happens now or later, same
-    obj2 <- makeMemoisable(obj)
-    assign(cacheId, obj2, envir = memoiseEnv(cachePath))
-  }
 
   fsChar <- as.character(fs)
 
@@ -251,7 +271,11 @@ saveToCache <- function(cachePath = getOption("reproducible.cachePath"),
 loadFromCache <- function(cachePath = getOption("reproducible.cachePath"),
                           cacheId, preDigest,
                           fullCacheTableForObj = NULL,
-                          cacheSaveFormat = getOption("reproducible.cacheSaveFormat", .rdsFormat),
+                          ## Leave unset (NULL) as NULL -- forcing it to rds here made an
+                          ## existing qs2 entry look like the "wrong" format below and
+                          ## triggered a spurious convert-to-rds. CacheStoredFile() treats
+                          ## NULL as "read whatever is on disk".
+                          cacheSaveFormat = getOption("reproducible.cacheSaveFormat"),
                           .functionName = NULL, .dotsFromCache = NULL,
                           drv = getDrv(getOption("reproducible.drv", NULL)),
                           conn = getOption("reproducible.conn", NULL),
@@ -269,11 +293,10 @@ loadFromCache <- function(cachePath = getOption("reproducible.cachePath"),
   # if (isTRUE(getOption("reproducible.useMemoise"))) {
   #   isMemoised <- exists(cacheId, envir = memoiseEnv(cachePath))
   if (isTRUE(isMemoised)) {
-    obj <- get(cacheId, envir = memoiseEnv(cachePath))
-    obj <- unmakeMemoisable(obj)
+    obj <- memoiseGet(cacheId, cachePath, drv = drv, conn = conn)
   }
   # }
-  if (cacheSaveFormat %in% c(.qsFormat))
+  if (isTRUE(cacheSaveFormat %in% c(.qsFormat)))
     cacheSaveFormat <- getOption("reproducible.qsFormat", .qs2Format)
 
   if (!isTRUE(isMemoised)) {
@@ -330,8 +353,13 @@ loadFromCache <- function(cachePath = getOption("reproducible.cachePath"),
 
       obj <- loadFile(f, cacheId = cacheId, cachePath = cachePath,
                       drv = drv, conn = conn, verbose = verbose)#, cacheSaveFormat = cacheSaveFormat)
+      ## memoise the wrapped object, before .unwrap() (which unwraps a simList in place); see
+      ## wrapSaveToCache() for why the memoised entry is the wrapped form
+      if (getOption("reproducible.useMemoise") %in% TRUE) {
+        memoiseAssign(cacheId, obj, cachePath)
+      }
       obj <- .unwrap(obj,
-                     cachePath = cachePath,
+                     filebackedPath = cachePath,
                      cacheId = cacheId,
                      drv = drv, conn = conn
       )
@@ -350,11 +378,6 @@ loadFromCache <- function(cachePath = getOption("reproducible.cachePath"),
 
   obj <- do.call(.prepareOutput, args = append(list(object = obj, cachePath), .dotsFromCache))
 
-  if (isTRUE(useMemoise) && !isTRUE(isMemoised)) {
-  # if (isTRUE(getOption("reproducible.useMemoise")) && !isTRUE(isMemoised)) {
-    obj2 <- makeMemoisable(obj)
-    assign(cacheId, obj2, envir = memoiseEnv(cachePath))
-  }
 
   if (verbose > 3) {
     endLoadTime <- Sys.time()
@@ -411,7 +434,11 @@ extractFromCache <- function(sc, elem, ifNot = NULL) {
 rmFromCache <- function(cachePath = getOption("reproducible.cachePath"),
                         cacheId, drv = getDrv(getOption("reproducible.drv", NULL)),
                         conn = getOption("reproducible.conn", NULL),
-                        cacheSaveFormat = getOption("reproducible.cacheSaveFormat", .rdsFormat),
+                        ## Unset (NULL) is left as-is, not forced to rds: removing an
+                        ## entry should find it in whatever format it is actually
+                        ## stored in (CacheStoredFile()/CacheDBFileSingle() treat
+                        ## NULL as "check").
+                        cacheSaveFormat = getOption("reproducible.cacheSaveFormat"),
                         verbose = getOption("reproducible.verbose"), ...) {
   # backwards compatibility
   if (!is.null(list(...)$format))
@@ -423,12 +450,8 @@ rmFromCache <- function(cachePath = getOption("reproducible.cachePath"),
       on.exit(DBI::dbDisconnect(conn))
     }
     # from https://cran.r-project.org/web/packages/DBI/vignettes/spec.html
-    query <- glue::glue_sql(
-      "DELETE FROM {DBI::SQL(glue::double_quote(dbTabName))} WHERE \"cacheId\" IN ({cacheId*})",
-      dbTabName = CacheDBTableName(cachePath, drv),
-      cacheId = cacheId,
-      .con = conn
-    )
+    query <- paste0("DELETE FROM ", DBI::dbQuoteIdentifier(conn, CacheDBTableName(cachePath, drv)),
+                    " WHERE \"cacheId\" IN (", .sqlValues(conn, cacheId), ")")
     res <- DBI::dbSendQuery(conn, query)
 
     if (FALSE) { # this is the "unsafe" version
@@ -439,8 +462,10 @@ rmFromCache <- function(cachePath = getOption("reproducible.cachePath"),
 
     DBI::dbClearResult(res)
   } else {
-    dtFile <- CacheDBFileSingle(cachePath = cachePath, cacheId = cacheId, cacheSaveFormat = cacheSaveFormat)
-    unlink(dtFile)
+    for (id in cacheId) { # one entry at a time: each lock is released before the next is taken
+      withLockFile(CacheTagLockFile(cachePath, id),
+                   unlink(CacheDBFileSingle(cachePath = cachePath, cacheId = id, cacheSaveFormat = cacheSaveFormat)))
+    }
   }
   unlink(CacheStoredFile(cachePath, cacheId = cacheId, cacheSaveFormat = cacheSaveFormat, readOnly = TRUE))
 }
@@ -461,7 +486,25 @@ dbConnectAll <- function(drv = getDrv(getOption("reproducible.drv", NULL)),
     messageCache("There is no Cache at this location", verbose = verbose)
     return(invisible(NULL))
   }
+  .sqlitePragmas(conn)
   conn
+}
+
+## PRAGMA is SQLite-specific syntax. `reproducible.drv`/`reproducible.conn` accept any DBI backend
+## (RPostgres is the documented other one), and those error on PRAGMA, so gate on the connection
+## actually being SQLite. Also skips safely when dbConnectAll() failed and returned NULL.
+## Every connection waits for a busy database. WAL mode is stored in the database file, so it is
+## switched on only if the database is not in it: the switch needs an exclusive database lock,
+## which several processes opening the cache at once (they share the entry's lock) would contend
+## for. If a concurrent process holds the database during the one switch, "database is locked" is
+## left for the next connection to settle; any other error is raised.
+.sqlitePragmas <- function(conn) {
+  if (!is(conn, "SQLiteConnection")) return(invisible(conn))
+  DBI::dbExecute(conn, "PRAGMA busy_timeout=5000;")
+  if (!identical(tolower(DBI::dbGetQuery(conn, "PRAGMA journal_mode;")[[1]]), "wal"))
+    tryCatch(DBI::dbGetQuery(conn, "PRAGMA journal_mode=WAL;"),
+             error = function(e) if (!grepl("database is locked", conditionMessage(e), fixed = TRUE)) stop(e))
+  invisible(conn)
 }
 
 .emptyCacheTable <- data.table::data.table(
@@ -553,13 +596,15 @@ dbConnectAll <- function(drv = getDrv(getOption("reproducible.drv", NULL)),
       #   "tagValue" = tagValue,
       #   "createdDate" = as.character(Sys.time())
       # )
-      dtFile <- CacheDBFileSingle(cachePath = cachePath, cacheId = cacheId, cacheSaveFormat = cacheSaveFormat)
-      dt2 <- loadFile(dtFile,
-                      cacheId = cacheId, cachePath = cachePath, # in case it needs swapCacheFormat
-                      drv = drv, conn = conn, verbose = verbose)
-      dt <- rbindlist(list(dt2, dt), fill = TRUE)
-      saveFilesInCacheFolder(dt, dtFile, cachePath = cachePath, cacheId = cacheId,
-                             cacheSaveFormat = cacheSaveFormat)
+      withLockFile(CacheTagLockFile(cachePath, cacheId), {
+        dtFile <- CacheDBFileSingle(cachePath = cachePath, cacheId = cacheId, cacheSaveFormat = cacheSaveFormat)
+        dt2 <- loadFile(dtFile,
+                        cacheId = cacheId, cachePath = cachePath, # in case it needs swapCacheFormat
+                        drv = drv, conn = conn, verbose = verbose)
+        dt <- rbindlist(list(dt2, dt), fill = TRUE)
+        saveFilesInCacheFolder(dt, dtFile, cachePath = cachePath, cacheId = cacheId,
+                               cacheSaveFormat = cacheSaveFormat)
+      })
     }
   }
 }
@@ -636,18 +681,12 @@ dbConnectAll <- function(drv = getDrv(getOption("reproducible.drv", NULL)),
       #                 "createdDate" = as.character(Sys.time()))
       #
       # retry(quote(dbAppendTable(conn, CacheDBTableName(cachePath, drv), dt), retries = 15))
-      # glue_sql escapes the values (same idiom as rmFromCache/getHashFromDB);
-      # see the note in .addTagsRepo() -- an unescaped single quote in `tagValue`
-      # would otherwise produce invalid SQL.
-      qry <- glue::glue_sql(
-        "UPDATE {DBI::SQL(glue::double_quote(dbTabName))} SET \"tagValue\" = {tagValue}",
-        " WHERE \"cacheId\" = ({cacheId}) AND \"tagKey\" = ({tagKey})",
-        dbTabName = CacheDBTableName(cachePath, drv),
-        tagValue = as.character(tagValue),
-        cacheId = cacheId,
-        tagKey = tagKey,
-        .con = conn
-      )
+      # the values are quoted (see the note in .addTagsRepo() -- an unescaped single quote in
+      # `tagValue` would otherwise produce invalid SQL)
+      qry <- paste0("UPDATE ", DBI::dbQuoteIdentifier(conn, CacheDBTableName(cachePath, drv)),
+                    " SET \"tagValue\" = ", .sqlValues(conn, as.character(tagValue)),
+                    " WHERE \"cacheId\" = (", .sqlValues(conn, cacheId),
+                    ") AND \"tagKey\" = (", .sqlValues(conn, tagKey), ")")
       rs <- # retry(retries = 250, exponentialDecayBase = 1.01, quote(
         DBI::dbSendStatement(conn, qry)
       # ))
@@ -665,27 +704,30 @@ dbConnectAll <- function(drv = getDrv(getOption("reproducible.drv", NULL)),
         "tagValue" = tagValue,
         "createdDate" = as.character(Sys.time())
       )
-      dtFile <- CacheDBFileSingle(cachePath = cachePath, cacheId = cacheId, cacheSaveFormat = cacheSaveFormat)
-      dt3 <- loadFile(dtFile,
-                      cacheId = cacheId, cachePath = cachePath, # in case it needs swapCacheFormat
-                      drv = drv, conn = conn, verbose = verbose)
-      tk <- tagKey
-      alreadyThere <- sum(dt3$tagKey == tk & dt3$cacheId == cacheId)
-      if (add && alreadyThere == 0) {
-        dt3 <- rbindlist(list(dt3, dt), fill = TRUE)
-      } else {
-        set(dt3, which(dt3$tagKey == tk & dt3$cacheId == cacheId), "tagValue", dt$tagValue)
-        # dt3[tagKey == tk & cacheId == cacheId, tagValue := dt$tagValue]
-      }
-      saveFilesInCacheFolder(dt3, dtFile, cachePath = cachePath, cacheId = cacheId,
-                             cacheSaveFormat = cacheSaveFormat)
+      withLockFile(CacheTagLockFile(cachePath, cacheId), {
+        dtFile <- CacheDBFileSingle(cachePath = cachePath, cacheId = cacheId, cacheSaveFormat = cacheSaveFormat)
+        dt3 <- loadFile(dtFile,
+                        cacheId = cacheId, cachePath = cachePath, # in case it needs swapCacheFormat
+                        drv = drv, conn = conn, verbose = verbose)
+        tk <- tagKey
+        alreadyThere <- sum(dt3$tagKey == tk & dt3$cacheId == cacheId)
+        if (add && alreadyThere == 0) {
+          dt3 <- rbindlist(list(dt3, dt), fill = TRUE)
+        } else {
+          set(dt3, which(dt3$tagKey == tk & dt3$cacheId == cacheId), "tagValue", dt$tagValue)
+          # dt3[tagKey == tk & cacheId == cacheId, tagValue := dt$tagValue]
+        }
+        saveFilesInCacheFolder(dt3, dtFile, cachePath = cachePath, cacheId = cacheId,
+                               cacheSaveFormat = cacheSaveFormat)
+      })
     }
   }
 }
 
 
 
-.cacheTagsSecondGroup <- c("class", "object.size", "fromDisk", "resultHash", "elapsedTimeFirstRun")
+.cacheTagsSecondGroup <- c("class", "object.size", "fromDisk", "resultHash", "elapsedTimeFirstRun",
+                           "reproducibleVersion")
 .cacheTagsFirstGroup <- c("function", "userTags", "accessed", "inCloud", "elapsedTimeDigest", "preDigest")
 
 .cacheTagsDefault <- c(.cacheTagsFirstGroup, .cacheTagsSecondGroup)
@@ -796,8 +838,19 @@ CacheStorageDir <- function(cachePath = getOption("reproducible.cachePath")) {
 CacheStoredFile <- function(cachePath = getOption("reproducible.cachePath"), cacheId,
                             cacheSaveFormat = getOption("reproducible.cacheSaveFormat"),
                             obj = NULL, readOnly = FALSE) {
-  # if (is.null(cacheSaveFormat)) cacheSaveFormat <- getOption("reproducible.cacheSaveFormat", .rdsFormat)
   if (missing(cacheId)) cacheId <- NULL
+  ## cacheSaveFormat unset (NULL, the default) means the user has not chosen a
+  ## format: find whatever is already on disk instead of assuming rds, which
+  ## previously made an existing qs2 entry look "missing" and triggered a
+  ## spurious convert-to-rds in loadFromCacheSwitchFormat(). "check" already
+  ## does exactly this discovery (see formatCheck()), including falling back
+  ## to rds when nothing exists yet (a brand-new cacheId). A NULL cacheId (a
+  ## few callers use CacheStoredFile() just to get the storage dir) has
+  ## nothing to discover, so go straight to rds rather than ask formatCheck()
+  ## to search for a file with no name.
+  if (is.null(cacheSaveFormat)) {
+    cacheSaveFormat <- if (is.null(cacheId)) .rdsFormat else "check"
+  }
   if (any(cacheSaveFormat %in% "check")) {
     cacheSaveFormat <- formatCheck(cachePath, cacheId, cacheSaveFormat = cacheSaveFormat)
   }
@@ -831,7 +884,7 @@ CacheStoredFile <- function(cachePath = getOption("reproducible.cachePath"), cac
     }
   }
 
-  fns <- Filenames(obj, allowMultiple = TRUE)
+  fns <- filenamesWithSidecars(obj)
   if (length(fns)) {
     dirs <- fs::is_dir(fns)
     if (isTRUE(any(dirs)))
@@ -1050,11 +1103,8 @@ movedCache <- function(new, old, drv = getDrv(getOption("reproducible.drv", NULL
     }
     newTable <- CacheDBTableName(new, drv = drv)
 
-    qry <- glue::glue_sql("ALTER TABLE {`old`} RENAME TO {`new`}",
-      old = oldTable,
-      new = newTable,
-      .con = conn
-    )
+    qry <- paste0("ALTER TABLE ", DBI::dbQuoteIdentifier(conn, oldTable),
+                  " RENAME TO ", DBI::dbQuoteIdentifier(conn, newTable))
     res <- retry(retries = 15, exponentialDecayBase = 1.01, quote(DBI::dbSendQuery(conn, qry)))
     # dbFetch(res)
     out <- DBI::dbClearResult(res)
@@ -1096,23 +1146,36 @@ loadFile <- function(file, cacheId, cachePath, # in case it needs swapCacheForma
   # isQsAny <- isQs | isQs2
 
   if (isQsAny) {
-    csfs <- unique(c(cacheSaveFormat, qsFormats))
+    ## rds is tried last: 3.2.1.9046-9047 wrote some qs2-named tag files with
+    ## saveRDS(). Reading them here lets the next tag write save them as qs2.
+    csfs <- unique(c(cacheSaveFormat, qsFormats, .rdsFormat))
+    firstErr <- NULL
     for (csf in csfs) {# put in order by fileextension; but could be wrong
       if (csf %in% c(.qs2Format))
         .requireNamespace(.qs2Format, stopOnFALSE = TRUE)
-      else
+      else if (csf %in% .qsFormat) {
+        ## qs is only needed for a file actually named .qs; as a fallback
+        ## candidate, a missing qs must not hide the real read error.
+        if (!identical(csf, fe) && !requireNamespace(.qsFormat, quietly = TRUE))
+          next
         .requireNamespace(.qsFormat, stopOnFALSE = TRUE)
+      }
       # obj <- qs2::qs_read(file[isQsAny], nthreads = getOption("reproducible.nThreads", 1))
       # if (FALSE) {
-      funRead <- .fileExtsKnown()$fun[.fileExtsKnown()$extension == csf]
+      funRead <- .cacheFileFuns()[.cacheFileFuns()[, 1] == csf, 2]
       funRead <- eval(parse(text = funRead))
         # obj <- funRead(file = file[isQsAny], nthreads = getOption("reproducible.nThreads", 1))
         # obj <- funRead(file = file[isQsAny], nthreads = getOption("reproducible.nThreads", 1))
-      obj <- try(funRead(file = file[isQsAny], nthreads = getOption("reproducible.nThreads", 1)), silent = TRUE)
+      obj <- if (csf %in% .rdsFormat)
+        try(readRDS(file = file[isQsAny]), silent = TRUE)
+      else
+        try(funRead(file = file[isQsAny], nthreads = getOption("reproducible.nThreads", 1)), silent = TRUE)
         # obj <- try2(funRead(file = file[isQsAny], nthreads = getOption("reproducible.nThreads", 1)), silent = TRUE)
       # }
         if (!is(obj, "try-error")) {
-        if (!identical(csf, fe)) {
+        ## An rds read of a qs file is a misnamed file, not a format change: keep
+        ## the entry in its format rather than swapping it to rds.
+        if (!identical(csf, fe) && !csf %in% .rdsFormat) {
           if (missing(cachePath))
             cachePath <- dirname(dirname(file))
           newFile <- gsub(paste0(fe, "$"), csf, file)
@@ -1132,8 +1195,9 @@ loadFile <- function(file, cacheId, cachePath, # in case it needs swapCacheForma
         ## Only give up once every candidate format has been tried. Stopping on
         ## the first failure made the loop single-shot, so a file readable by a
         ## later format in `csfs` was reported as unreadable.
+        if (is.null(firstErr)) firstErr <- obj # the error for the file's own format
         if (csf %in% tail(csfs, 1))
-          stop(obj) # this will be caught by most outer calls to loadFile
+          stop(firstErr) # this will be caught by most outer calls to loadFile
       }
     }
     # obj <- qs2::qs_read(file = file[isQsAny], nthreads = getOption("reproducible.nThreads", 1))
@@ -1152,11 +1216,15 @@ saveFilesInCacheFolder <- function(obj, fts, cachePath, cacheId,
   if (missing(fts)) {
     fts <- CacheStoredFile(cachePath, cacheId = cacheId, obj = obj, cacheSaveFormat = cacheSaveFormat) # adds prefix
   }
+  ## Unset (NULL) cacheSaveFormat: the path was resolved from what is on disk, so
+  ## its extension is the format. Without this, a .qs2 path was written by saveRDS().
+  if (is.null(cacheSaveFormat))
+    cacheSaveFormat <- fileExt(fts[1])
 
   fsOther <- numeric()
   if (length(fts) > 1) {
     ftsOther <- fts[-1]
-    fnsExtras <- Filenames(obj, allowMultiple = TRUE)
+    fnsExtras <- filenamesWithSidecars(obj)
 
     fnsExtrasBase <- basename(fnsExtras)
     ftsOtherBase <- gsub(paste0(cacheId, "_"), "", basename(ftsOther))
@@ -1169,7 +1237,7 @@ saveFilesInCacheFolder <- function(obj, fts, cachePath, cacheId,
     fsOther <- sum(file.size(ftsOther))
     fts <- fts[1]
   }
-  if (cacheSaveFormat %in% c(.qsFormat, .qs2Format)) {
+  if (isTRUE(cacheSaveFormat %in% c(.qsFormat, .qs2Format))) {
     .requireNamespace(.qs2Format, stopOnFALSE = TRUE)
     for (attempt in 1) {
       # During transition from qs to qs2; the user should not be able to save in qs, so
@@ -1179,16 +1247,13 @@ saveFilesInCacheFolder <- function(obj, fts, cachePath, cacheId,
         .requireNamespace(.qsFormat, stopOnFALSE = TRUE)
       funSave <- .fileExtsKnown()[["saveFun"]][.fileExtsKnown()[["extension"]] == formatToUse]
       funSave <- eval(parse(text = funSave))
-      fs <- funSave(obj,
-                      file = fts,
-                      nthreads = getOption("reproducible.nThreads", 1)
-      )
+      saveViaTemp(obj, fts, nthreads = getOption("reproducible.nThreads", 1), writer = funSave)
       # if (is(fs, "try-error")) browser()
       # fs <- file.size(fts)
     }
   } else {
     suppressWarningsSpecific(falseWarnings = "\\'package:stats\\' may not be available when loading",
-                             saveRDS(obj, file = fts)
+                             saveViaTemp(obj, fts, writer = saveRDS)
     )
   }
   fs <- sum(file.size(fts))
@@ -1200,6 +1265,10 @@ saveFilesInCacheFolder <- function(obj, fts, cachePath, cacheId,
 
 CacheDBFileSingle <- function(cachePath, cacheId,
                               cacheSaveFormat = getOption("reproducible.cacheSaveFormat")) {
+  ## Same "unset means discover on disk" translation as CacheStoredFile(); this is
+  ## the non-DBI-backend metadata file, which is named with the same cacheSaveFormat
+  ## suffix as the object storage file it describes.
+  if (is.null(cacheSaveFormat)) cacheSaveFormat <- "check"
   fullSuff <- CacheDBFileSingleExt(cacheSaveFormat = cacheSaveFormat)
   if (any(cacheSaveFormat %in% "check")) {
     cacheSaveFormat <- formatCheck(cachePath,
@@ -1214,6 +1283,10 @@ CacheDBFileSingle <- function(cachePath, cacheId,
 }
 
 CacheDBFileSingleExt <- function(cacheSaveFormat = getOption("reproducible.cacheSaveFormat")) {
+  ## A handful of callers use this directly (as a grep pattern, or to build a
+  ## path) without going through CacheDBFileSingle()'s "check" discovery; keep
+  ## their pre-existing behaviour (assume rds) when the option is unset.
+  if (is.null(cacheSaveFormat)) cacheSaveFormat <- .rdsFormat
   paste0(suffixMultipleDBFiles(), cacheSaveFormat)
 }
 
@@ -1247,15 +1320,19 @@ formatCheck <- function(cachePath, cacheId, cacheSaveFormat = getOption("reprodu
 
   for (ci in .cacheSaveFormats) {
     ff <- CacheStoredFile(cachePath, cacheId, cacheSaveFormat = ci, readOnly = TRUE)
-    if (file.exists(ff)) {
+    if (isTRUE(file.exists(ff))) {
       newFormat <- ci
       break
     }
   }
   if (exists("newFormat", inherits = FALSE)) {
     cacheSaveFormat <- newFormat
-  } else if (cacheSaveFormat == "check") { # means there was no file; possibly deleted inadvertently
-    cacheSaveFormat <- getOption("reproducible.cacheSaveFormat") #getOption("reproducible.cacheSaveFormat")
+  } else if (is.null(cacheSaveFormat) || identical(cacheSaveFormat, "check")) {
+    # no file: possibly deleted inadvertently, or another process has not finished writing it.
+    # NULL is an unset option (as in a fresh subprocess); `NULL == "check"` is logical(0), and if() errors
+    # nothing found on disk -- this is a new entry being saved, so a concrete
+    # format is needed; fall back to rds if the user hasn't chosen one.
+    cacheSaveFormat <- getOption("reproducible.cacheSaveFormat", .rdsFormat)
   }
 
   # altFile <- dir(dirname(CacheStoredFile(cachePath, cacheId)), pattern = cacheId)
@@ -1285,8 +1362,9 @@ getDrv <- function(drv = NULL) {
 saveDBFileSingle <- function(dt, cachePath, cacheId,
                              cacheSaveFormat = getOption("reproducible.cacheSaveFormat")) {
   dtFile <- CacheDBFileSingle(cachePath = cachePath, cacheId = cacheId, cacheSaveFormat = cacheSaveFormat)
-  saveFilesInCacheFolder(dt, dtFile, cachePath = cachePath, cacheId = cacheId,
-                         cacheSaveFormat = cacheSaveFormat)
+  withLockFile(CacheTagLockFile(cachePath, cacheId),
+               saveFilesInCacheFolder(dt, dtFile, cachePath = cachePath, cacheId = cacheId,
+                                      cacheSaveFormat = cacheSaveFormat))
   dtFile
 }
 
@@ -1362,6 +1440,21 @@ memoiseEnv <- function(cachePath, envir = .GlobalEnv) {
   memEnv
 }
 
+## The one write of a memoised entry. makeMemoisable() takes a snapshot, so a caller that modifies
+## its result by reference (a data.table, a simList's environment) cannot change the memoised copy.
+## `obj` is the wrapped object (as saved to, or read from, disk): its file-backed parts point at the
+## cache's own files, so memoising writes nothing; memoiseGet() unwraps.
+memoiseAssign <- function(cacheId, obj, cachePath) {
+  assign(cacheId, makeMemoisable(obj), envir = memoiseEnv(cachePath))
+}
+
+## The one read of a memoised entry.
+memoiseGet <- function(cacheId, cachePath, drv = getDrv(getOption("reproducible.drv", NULL)),
+                       conn = getOption("reproducible.conn", NULL)) {
+  .unwrap(unmakeMemoisable(get(cacheId, envir = memoiseEnv(cachePath))),
+          filebackedPath = cachePath, cacheId = cacheId, drv = drv, conn = conn)
+}
+
 
 otherFunctions <- "otherFunctions"
 
@@ -1422,7 +1515,7 @@ loadFromCacheSwitchFormat <- function(f, verbose, cachePath, fullCacheTableForOb
         verbose = verbose
       )
 
-      obj2 <- .wrap(obj, cachePath = cachePath, drv = drv, conn = conn, cacheId = cacheId)
+      obj2 <- .wrap(obj, filebackedPath = cachePath, drv = drv, conn = conn, cacheId = cacheId)
       swapCacheFileFormat(wrappedObj = obj2, cachePath = cachePath, drv = drv, conn = conn,
                           cacheId = cacheId, sameCacheID = sameCacheID, newFile = f, verbose = verbose)
       # fs <- saveToCache(
@@ -1440,9 +1533,11 @@ loadFromCacheSwitchFormat <- function(f, verbose, cachePath, fullCacheTableForOb
 
 checkSameCacheId <- function(f) {
   cacheId <- filePathSansExt(basename(f))
-  sameCacheID <- grep("\\.lock$", dir(dirname(f), pattern = cacheId), invert = TRUE, value = TRUE)
-  sameCacheID <- grep(paste0(paste(.cacheSaveFormats, collapse = "|"), "$"), sameCacheID, value = TRUE)
-  if (!useDBI() && length(sameCacheID) > 1) {
+  ## the entry's files in any save format, by name: dir(pattern = cacheId) read every name in the
+  ## storage dir, ~1 s per Cache() miss in a 1M-file cache
+  candidates <- paste0(cacheId, c(".", suffixMultipleDBFiles()), rep(.cacheSaveFormats, each = 2))
+  sameCacheID <- sort(candidates[file.exists(file.path(dirname(f), candidates))])
+  if (!useDBI() && length(sameCacheID)) { # a lone `.dbFile` is not a stored object
     ## dirname(f) is the storage dir (cacheOutputs/), so its parent is the
     ## cachePath. Derived from `f` rather than from the option, which is unset
     ## when the caller passed cachePath= directly.
@@ -1457,15 +1552,46 @@ swapCacheFileFormat <- function(wrappedObj, cachePath, drv, conn, cacheId, sameC
   messageCache(.message$changingFormat(prevFile = sameCacheID, newFile = newFile),
                verbose = verbose)
 
-  fs <- saveToCache(
-    obj = wrappedObj, cachePath = cachePath,
-    userTags = userTags, drv = drv, conn = conn,
-    cacheId = cacheId, cacheSaveFormat = fileExt(newFile)
-  )
-  rmFromCache(
-    cachePath = cachePath, cacheId = cacheId, drv = drv, conn = conn,
-    cacheSaveFormat = fileExt(sameCacheID)
-  )
+  ## Callers (e.g., loadFromCacheSwitchFormat()) do not always pass userTags,
+  ## which used to mean saveToCache() re-saved the entry under the single tag
+  ## "otherFunctions" and this function then deleted the old entry -- losing
+  ## the entry's real tags (function, preDigest, accessed, userTags, etc).
+  ## Carry over the existing tags of the entry being swapped when the caller
+  ## did not already supply userTags of its own.
+  if (missing(userTags)) {
+    oldTags <- showCacheFast(cacheId = cacheId, cachePath = cachePath,
+                             drv = drv, conn = conn, verbose = verbose)
+    if (NROW(oldTags))
+      userTags <- paste0(oldTags$tagKey, ":", oldTags$tagValue)
+  }
+
+  if (useDBI()) {
+    ## The DBI backend keeps one shared row set per cacheId, with no
+    ## cacheSaveFormat column to scope a DELETE by (unlike the file-backed
+    ## backend's per-cacheId `.dbFile.<ext>`). rmFromCache() there deletes every
+    ## row for cacheId. Doing that after saveToCache() (the order used below for
+    ## the file-backed backend) would delete the rows just inserted, losing the
+    ## entry outright. Remove the old entry first so only the new rows remain.
+    rmFromCache(
+      cachePath = cachePath, cacheId = cacheId, drv = drv, conn = conn,
+      cacheSaveFormat = fileExt(sameCacheID)
+    )
+    fs <- saveToCache(
+      obj = wrappedObj, cachePath = cachePath,
+      userTags = userTags, drv = drv, conn = conn,
+      cacheId = cacheId, cacheSaveFormat = fileExt(newFile)
+    )
+  } else {
+    fs <- saveToCache(
+      obj = wrappedObj, cachePath = cachePath,
+      userTags = userTags, drv = drv, conn = conn,
+      cacheId = cacheId, cacheSaveFormat = fileExt(newFile)
+    )
+    rmFromCache(
+      cachePath = cachePath, cacheId = cacheId, drv = drv, conn = conn,
+      cacheSaveFormat = fileExt(sameCacheID)
+    )
+  }
 }
 
 
@@ -1525,16 +1651,3 @@ usesPointer.environment <- function(x) {
 
 
 
-try2 <- function(..., silent = FALSE) {
-  if (getOption("reproducible.useTry", TRUE)) {
-    try(..., silent = silent)
-  } else
-    eval(...)
-}
-
-tryCatch2 <- function(..., silent = FALSE, error, finally) {
-  if (getOption("reproducible.useTry", TRUE)) {
-    tryCatch(..., silent = silent)
-  } else
-    eval(...)
-}

@@ -101,7 +101,10 @@ as the file path to the file to load. See details and examples below.}
 \code{\link[=Cache]{Cache()}} (the quick argument). This results in faster, though
 less robust checking of inputs. See the respective functions.}
 
-\item{overwrite}{Logical. Passed to \code{writeTo} (possibly inside \code{postProcess}) and \code{postProcess}.}
+\item{overwrite}{Logical. Only used for the \code{writeTo} file (see \code{\link[=postProcessTo]{postProcessTo()}}): whether
+an existing \code{writeTo} file may be replaced. If not supplied, it is replaced, so re-running
+a call rewrites its own output; \code{overwrite = FALSE} stops instead. It has no effect on
+downloading: see the "Re-downloading" section.}
 
 \item{purge}{Logical or Integer. \code{0/FALSE} (default) keeps existing \code{CHECKSUMS.txt} file and
 \code{prepInputs} will write or append to it. \code{1/TRUE} will deleted the entire \code{CHECKSUMS.txt} file.
@@ -152,6 +155,26 @@ To trigger the first stage, provide \code{url} or \code{archive}.
 To trigger the second stage, provide \code{studyArea} or \code{rasterToMatch}.
 See examples.
 }
+\section{Features}{
+\tabular{ll}{
+   Feature \tab What it does \cr
+   Any source \tab Web URL, Google Drive, or a local file or archive: \code{url}, \code{archive}, \code{targetFile}. \cr
+   Download once \tab Reuses the local copy while its checksum matches: Stage 1 below. \cr
+   Detect remote changes \tab Asks the remote (Google Drive md5, HTTP ETag) if the file changed, when \code{reproducible.checkRemoteHash = TRUE}: \link{reproducibleOptions}. \cr
+   Force a fresh copy \tab Downloads again and replaces the local copy: \code{purge = 7}, section \code{purge}. \cr
+   Download ledger \tab Records the URLs used: \code{\link[=prepInputsLog]{prepInputsLog()}} for the session; inside \code{\link[=Cache]{Cache()}} also as tags on the entry, read with \code{\link[=urlLog]{urlLog()}}. Option \code{reproducible.urlLog}. See \code{\link[=prepInputsLog]{prepInputsLog()}} for what is recorded and what can be missed, and \code{\link[=logUrlAccess]{logUrlAccess()}} to record a download made by other means. \cr
+   Archives \tab Extracts zip and tar files, only what you need: \code{alsoExtract}. \cr
+   Checksums \tab Records every file in \code{CHECKSUMS.txt}: \code{quick}, \code{\link[=Checksums]{Checksums()}}. \cr
+   Shared downloads \tab One copy for many projects, hard-linked in: \code{reproducible.destinationPathShared}. \cr
+   Mirrors \tab Downloads from a mirror instead of the original URL: \code{reproducible.urlRemap}. \cr
+   Parallel downloads \tab Splits a large mirrored file into ranged parts and retries failed parts: \code{reproducible.parallel.download}. \cr
+   Safe replace \tab A file being replaced is never missing for other processes reading it: section Re-downloading. \cr
+   Any loader \tab Loads with any function: \code{fun}, section \code{fun}. \cr
+   Fit to a study area \tab Crops, reprojects, masks and writes: Stage 2 below, \code{\link[=postProcessTo]{postProcessTo()}}. \cr
+   Fast repeats \tab Wrap in \code{\link[=Cache]{Cache()}} and repeated calls return at once: \code{useCache}. \cr
+}
+}
+
 \section{Stage 1 - Getting data}{
 
 
@@ -245,12 +268,33 @@ In options for control of purging the \code{CHECKSUMS.txt} file are:
 \item{\code{3}}{delete entry with same \code{archive}}
 \item{\code{5}}{delete entry with same \code{targetFile} & \code{alsoExtract}}
 \item{\code{6}}{delete entry with same \code{targetFile}, \code{alsoExtract} & \code{archive}}
-\item{\code{7}}{delete entry that same \code{targetFile}, \code{alsoExtract} & \code{archive} & \code{url}}
+\item{\code{7}}{download again: fetch \code{targetFile}, \code{archive} and the files extracted
+with them afresh, then replace the local copies of each -- in \code{destinationPath} and,
+when \code{reproducible.destinationPathShared} is set, in the shared stash -- and drop their
+entries. The old copies stay in place until each is replaced, so a process reading one
+never finds it missing; if the download fails, they are untouched.}
 }
-will only remove entries in the \code{CHECKSUMS.txt} that are associated with
-\code{targetFile}, \code{alsoExtract} or \code{archive} When \code{prepInputs} is called,
-it will write or append to a (if already exists) \code{CHECKSUMS.txt} file.
-If the \code{CHECKSUMS.txt} is not correct, use this argument to remove it.
+Values \code{1} to \code{6} only remove entries in the \code{CHECKSUMS.txt}; the entries are then
+rebuilt from the files already on disk, so they do not download anything.
+When \code{prepInputs} is called, it will write or append to a (if already exists)
+\code{CHECKSUMS.txt} file.
+}
+
+\section{Re-downloading}{
+
+
+Whether a file is downloaded is decided by the \file{CHECKSUMS.txt} file in
+\code{destinationPath}, not by \code{overwrite}. A file that is missing, or whose checksum does not
+match its entry, is downloaded again and replaces the local copy (and its copy in
+\code{reproducible.destinationPathShared}). A file that matches is kept.
+
+To download again on request -- for example because the file at the \code{url} has changed --
+pass \code{purge = 7}. It does this for every local copy of the call's files, including the one
+in \code{reproducible.destinationPathShared}, so there is nothing to find and delete by hand.
+
+For \code{http(s)} and Google Drive urls, a local file that has once been matched to the remote
+is trusted without asking the remote again; set
+\code{options(reproducible.checkRemoteHash = TRUE)} to re-check the remote on each call.
 }
 
 \examples{
@@ -366,7 +410,7 @@ if (requireNamespace("terra", quietly = TRUE) &&
 }
 \seealso{
 \code{\link[=postProcessTo]{postProcessTo()}}, \code{\link[=downloadFile]{downloadFile()}}, \code{\link[=extractFromArchive]{extractFromArchive()}},
-\code{\link[=postProcess]{postProcess()}}.
+\code{\link[=postProcess]{postProcess()}}; \code{\link[=urlLog]{urlLog()}} lists the URLs a cache has recorded.
 }
 \author{
 Eliot McIntire, Jean Marchal, and Tati Micheletti
