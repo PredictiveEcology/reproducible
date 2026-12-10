@@ -134,10 +134,10 @@ same way.</p>
 <span><span class="fu">data.table</span><span class="fu">::</span><span class="fu"><a href="https://rdrr.io/pkg/data.table/man/rbindlist.html" class="external-link">rbindlist</a></span><span class="op">(</span><span class="fu"><a href="../reference/prepInputsLog.html">prepInputsLog</a></span><span class="op">(</span><span class="op">)</span>, fill <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span><span class="op">[</span>, <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"fn"</span>, <span class="st">"url"</span>, <span class="st">"targetFile"</span>, <span class="st">"destinationPath"</span><span class="op">)</span><span class="op">]</span></span>
 <span><span class="co">#&gt;            fn                                      url targetFile</span></span>
 <span><span class="co">#&gt;        &lt;char&gt;                                   &lt;char&gt;     &lt;char&gt;</span></span>
-<span><span class="co">#&gt; 1: prepInputs file:///tmp/RtmpwJJnFS/sources/table.csv  table.csv</span></span>
+<span><span class="co">#&gt; 1: prepInputs file:///tmp/RtmpH8ufba/sources/table.csv  table.csv</span></span>
 <span><span class="co">#&gt;           destinationPath</span></span>
 <span><span class="co">#&gt;                    &lt;char&gt;</span></span>
-<span><span class="co">#&gt; 1: /tmp/RtmpwJJnFS/inputs</span></span></code></pre></div>
+<span><span class="co">#&gt; 1: /tmp/RtmpH8ufba/inputs</span></span></code></pre></div>
 <p>A url is recorded when it is used, whether or not a download was
 needed: the second time the file is already in
 <code>destinationPath</code>, but the project still uses it.</p>
@@ -153,7 +153,7 @@ copied.</p>
 <span><span class="va">led</span><span class="op">[</span>, <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"fn"</span>, <span class="st">"url"</span><span class="op">)</span><span class="op">]</span></span>
 <span><span class="co">#&gt;                    fn                                     url</span></span>
 <span><span class="co">#&gt;                &lt;char&gt;                                  &lt;char&gt;</span></span>
-<span><span class="co">#&gt; 1: prepInputs (local) local:/tmp/RtmpwJJnFS/inputs/byHand.csv</span></span>
+<span><span class="co">#&gt; 1: prepInputs (local) local:/tmp/RtmpH8ufba/inputs/byHand.csv</span></span>
 <span><span class="va">led</span><span class="op">[</span><span class="op">!</span><span class="fu"><a href="https://rdrr.io/r/base/startsWith.html" class="external-link">startsWith</a></span><span class="op">(</span><span class="va">url</span>, <span class="st">"local:"</span><span class="op">)</span><span class="op">]</span> <span class="co"># only the remote sources</span></span>
 <span><span class="co">#&gt; Empty data.table (0 rows and 8 cols): time,fn,url,targetFile,archive,alsoExtract...</span></span></code></pre></div>
 </div>
@@ -180,12 +180,12 @@ cache.</p>
 <span><span class="fu">data.table</span><span class="fu">::</span><span class="fu"><a href="https://rdrr.io/pkg/data.table/man/rbindlist.html" class="external-link">rbindlist</a></span><span class="op">(</span><span class="fu"><a href="../reference/prepInputsLog.html">prepInputsLog</a></span><span class="op">(</span><span class="op">)</span>, fill <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span><span class="op">[</span>, <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"fn"</span>, <span class="st">"url"</span>, <span class="st">"targetFile"</span>, <span class="st">"cacheId"</span><span class="op">)</span><span class="op">]</span></span>
 <span><span class="co">#&gt;            fn                                      url targetFile</span></span>
 <span><span class="co">#&gt;        &lt;char&gt;                                   &lt;char&gt;     &lt;char&gt;</span></span>
-<span><span class="co">#&gt; 1: prepInputs file:///tmp/RtmpwJJnFS/sources/table.csv  table.csv</span></span>
-<span><span class="co">#&gt; 2: prepInputs file:///tmp/RtmpwJJnFS/sources/other.csv  other.csv</span></span>
+<span><span class="co">#&gt; 1: prepInputs file:///tmp/RtmpH8ufba/sources/table.csv  table.csv</span></span>
+<span><span class="co">#&gt; 2: prepInputs file:///tmp/RtmpH8ufba/sources/other.csv  other.csv</span></span>
 <span><span class="co">#&gt;             cacheId</span></span>
 <span><span class="co">#&gt;              &lt;char&gt;</span></span>
-<span><span class="co">#&gt; 1: a988f2b5984a18db</span></span>
-<span><span class="co">#&gt; 2: a988f2b5984a18db</span></span></code></pre></div>
+<span><span class="co">#&gt; 1: 68b12afc2955f053</span></span>
+<span><span class="co">#&gt; 2: 68b12afc2955f053</span></span></code></pre></div>
 <p>This holds for nested calls too. If an outer <code><a href="../reference/Cache.html">Cache()</a></code> is
 computed and an inner <code><a href="../reference/Cache.html">Cache()</a></code> inside it is a hit, the inner
 urls are passed to the outer entry, so a later hit of the outer entry
@@ -198,12 +198,12 @@ every cached step of a project has used.</p>
 <span>       which <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"function"</span>, <span class="st">"url"</span>, <span class="st">"targetFile"</span>, <span class="st">"destinationPath"</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="co">#&gt;     function                                      url targetFile</span></span>
 <span><span class="co">#&gt;       &lt;char&gt;                                   &lt;char&gt;     &lt;char&gt;</span></span>
-<span><span class="co">#&gt; 1: getTables file:///tmp/RtmpwJJnFS/sources/table.csv  table.csv</span></span>
-<span><span class="co">#&gt; 2: getTables file:///tmp/RtmpwJJnFS/sources/other.csv  other.csv</span></span>
+<span><span class="co">#&gt; 1: getTables file:///tmp/RtmpH8ufba/sources/table.csv  table.csv</span></span>
+<span><span class="co">#&gt; 2: getTables file:///tmp/RtmpH8ufba/sources/other.csv  other.csv</span></span>
 <span><span class="co">#&gt;           destinationPath</span></span>
 <span><span class="co">#&gt;                    &lt;char&gt;</span></span>
-<span><span class="co">#&gt; 1: /tmp/RtmpwJJnFS/inputs</span></span>
-<span><span class="co">#&gt; 2: /tmp/RtmpwJJnFS/inputs</span></span></code></pre></div>
+<span><span class="co">#&gt; 1: /tmp/RtmpH8ufba/inputs</span></span>
+<span><span class="co">#&gt; 2: /tmp/RtmpH8ufba/inputs</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="in-a-spades-project">In a SpaDES project<a class="anchor" aria-label="anchor" href="#in-a-spades-project"></a>
@@ -267,7 +267,7 @@ replay their urls.</p>
 <span>              which <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"url"</span>, <span class="st">"targetFile"</span>, <span class="st">"destinationPath"</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="va">led</span> <span class="op">&lt;-</span> <span class="va">led</span><span class="op">[</span><span class="op">!</span><span class="fu"><a href="https://rdrr.io/r/base/NA.html" class="external-link">is.na</a></span><span class="op">(</span><span class="va">targetFile</span><span class="op">)</span> <span class="op">&amp;</span> <span class="op">!</span><span class="fu"><a href="https://rdrr.io/r/base/NA.html" class="external-link">is.na</a></span><span class="op">(</span><span class="va">destinationPath</span><span class="op">)</span><span class="op">]</span></span>
 <span><span class="fu"><a href="https://rspatial.github.io/terra/reference/unique.html" class="external-link">unique</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="va">led</span><span class="op">$</span><span class="va">destinationPath</span>, <span class="va">led</span><span class="op">$</span><span class="va">targetFile</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="co">#&gt; [1] "/tmp/RtmpwJJnFS/inputs/table.csv" "/tmp/RtmpwJJnFS/inputs/other.csv"</span></span></code></pre></div>
+<span><span class="co">#&gt; [1] "/tmp/RtmpH8ufba/inputs/table.csv" "/tmp/RtmpH8ufba/inputs/other.csv"</span></span></code></pre></div>
 </li>
 <li>
 <p><strong><code><a href="../reference/filesUsedTrace.html">filesUsedTrace()</a></code></strong> (Linux, needs
