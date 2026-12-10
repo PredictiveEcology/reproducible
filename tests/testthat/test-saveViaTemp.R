@@ -26,6 +26,20 @@ test_that("saveViaTemp: the target is complete when the writer is done; the temp
   expect_identical(readLines(f), c("a", "1"))
 })
 
+test_that("saveViaTemp: the temporary path is not much longer than the target, for Windows' path limit", {
+  ## CRAN's Windows check failed (file(con, "w"): cannot open the connection) when a sidecar
+  ## name of 81 characters appeared twice in the temporary path, making it 265 characters long.
+  d <- withr::local_tempdir()
+  f <- file.path(d, paste0(".", strrep("a", 80), ".hash"))
+  seen <- NULL
+  saveViaTemp("x", f, writer = function(x, file) {
+    seen <<- file
+    writeLines(x, file)
+  })
+  expect_lt(nchar(seen) - nchar(f), 30)
+  expect_identical(readLines(f), "x")
+})
+
 test_that("saveViaTemp: files made beside the temporary file are moved with it", {
   d <- withr::local_tempdir()
   f <- file.path(d, "y.tif")

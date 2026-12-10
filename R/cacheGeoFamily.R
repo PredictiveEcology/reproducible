@@ -600,7 +600,9 @@ saveViaTemp <- function(x, path, ..., writer = NULL) {
   ## The temporary file is alone in a hidden folder beside `path`, under the name of `path`. What
   ## the writer made is then found by listing that folder, never the folder of `path`: listing a
   ## cache folder of millions of files took 20 s on a network file system, for every save.
-  tmpDir <- tempfile(pattern = paste0(".", basename(path), "."), tmpdir = dirname(path))
+  ## The folder name is short and fixed, not `path`'s name again: that would make the temporary
+  ## path twice as long as `path`, past Windows' 260-character limit for a long name.
+  tmpDir <- tempfile(pattern = ".saveViaTemp.", tmpdir = dirname(path))
   if (!dir.create(tmpDir)) stop("could not create a temporary folder beside ", path)
   on.exit(unlink(tmpDir, recursive = TRUE), add = TRUE)
   tmp <- file.path(tmpDir, basename(path))

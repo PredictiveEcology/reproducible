@@ -3,6 +3,7 @@
 .*\.toc$
 ^\.lintr$
 ^\.github$
+^\.git$
 ^\.httr-oauth$
 ^\.secret$
 ^_pkgdown\.yml$
