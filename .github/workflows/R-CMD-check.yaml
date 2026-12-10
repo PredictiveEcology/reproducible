@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   R-CMD-check:
-    uses: PredictiveEcology/actions/.github/workflows/R-CMD-check.yaml@feat/postgres-service  # TEMPORARY: back to @main once PredictiveEcology/actions#108 merges
+    uses: PredictiveEcology/actions/.github/workflows/R-CMD-check.yaml@main
     secrets: inherit
     with:
       # A Postgres server on the ubuntu-latest (release) leg: tests/test-all.R runs the cache tests against it.
