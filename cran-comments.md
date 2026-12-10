@@ -1,3 +1,10 @@
+## Resubmission
+
+The first submission of 3.3.0 failed the incoming pretest on Windows. Two tests
+could not write a file because a temporary path was 265 characters long, past
+Windows' limit. The temporary folder name is now short, and a test checks the
+path length. The NOTE about a `.git` file in the tarball is also fixed.
+
 ## Why this update
 
 This is a feature release. It adds tools for caching results by geographic
@@ -19,12 +26,11 @@ explanation of why a `Cache()` call did not find an earlier result
 
 ## Results
 
-0 errors | 0 warnings | 0 notes on GitHub Actions and R-hub.
+0 errors | 0 warnings | 0 notes
 
-On our own machine, under heavy load, there was 1 NOTE: the `assessDataType`
-example took 5.6 s elapsed. Almost all of that is the first load of the terra
-namespace; with terra already loaded the example takes 0.75 s. The example has
-not changed since 2023.
+An earlier local run, on our machine under heavy load, gave one NOTE: the
+`assessDataType` example took 5.6 s, almost all of it the first load of terra.
+The final local run was Status: OK.
 
 ## Downstream dependencies
 
