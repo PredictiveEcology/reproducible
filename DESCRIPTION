@@ -19,7 +19,7 @@ URL:
     https://reproducible.predictiveecology.org,
     https://github.com/PredictiveEcology/reproducible
 Date: 2026-12-10
-Version: 3.3.0
+Version: 3.3.0.9000
 Authors@R: 
     c(person(given = "Eliot J B",
              family = "McIntire",
