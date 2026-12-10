@@ -1,6 +1,7 @@
 <urlset xmlns = 'http://www.sitemaps.org/schemas/sitemap/0.9'>
 <url><loc>https://reproducible.predictiveecology.org/404.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/CONTRIBUTING.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/articles/External-data-used.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/articles/Intro-to-Cache.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/articles/index.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/authors.html</loc></url>
@@ -8,7 +9,8 @@
 <url><loc>https://reproducible.predictiveecology.org/news/index.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/Cache.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/CacheDigest.html</loc></url>
-<url><loc>https://reproducible.predictiveecology.org/reference/CacheGeo.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/reference/CacheGeoLedger.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/reference/CacheGeoLs.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/CacheHelpers.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/Checksums.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/Copy.html</loc></url>
@@ -57,13 +59,16 @@
 <url><loc>https://reproducible.predictiveecology.org/reference/dumpPreDigest.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/exportedMethods.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/extractFromArchive.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/reference/filesUsedTrace.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/fixErrorsIn.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/reference/forgetCacheLookups.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/gdalwarpFns.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/grepSysCalls.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/guessAtTarget.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/harmonizeCall.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/index.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/internetExists.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/reference/isConnectionError.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/isInteractive.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/isLinux.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/isSpatial.html</loc></url>
@@ -85,12 +90,14 @@
 <url><loc>https://reproducible.predictiveecology.org/reference/normPath.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/numCoresToUse.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/objSize.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/reference/padYears.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/paddedFloatToChar.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/pkgEnv.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/postProcess.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/postProcessInputsSuperseded.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/postProcessTo.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/preProcess.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/reference/preProcessCheckURLs.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/prefix.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/prepInputs.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/prepInputsCOG.html</loc></url>
@@ -98,6 +105,7 @@
 <url><loc>https://reproducible.predictiveecology.org/reference/prepInputsWithTiles.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/prepareFileBackedRaster.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/prepopulateCacheAsync.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/reference/publishFile.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/purge.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/purgeChecksums.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/rasterRead.html</loc></url>
@@ -108,6 +116,7 @@
 <url><loc>https://reproducible.predictiveecology.org/reference/retry.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/robustDigest.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/saveToCache.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/reference/saveViaTemp.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/search.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/set.randomseed.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/setSubAttrInList.html</loc></url>
@@ -118,8 +127,11 @@
 <url><loc>https://reproducible.predictiveecology.org/reference/terra-migration.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/testForArchiveExtract.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/unrarPath.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/reference/urlLog.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/usesPointer.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/viewCache.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/reference/whyNoCacheHit.html</loc></url>
+<url><loc>https://reproducible.predictiveecology.org/reference/whyNoCacheHitOnce.html</loc></url>
 <url><loc>https://reproducible.predictiveecology.org/reference/writeFuture.html</loc></url>
 </urlset>
 
