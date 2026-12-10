@@ -8,7 +8,7 @@ message: 'To cite package "reproducible" in publications use:'
 type: software
 license: GPL-3.0-only
 title: 'reproducible: Enhance Reproducibility of R Code'
-version: 3.2.0.9000
+version: 3.3.0
 identifiers:
 - type: doi
   value: 10.32614/CRAN.package.reproducible
@@ -57,12 +57,12 @@ preferred-citation:
     email: ian.eddy@nrcan-rncan.gc.ca
     orcid: https://orcid.org/0000-0001-7397-2116
   year: '2026'
-  notes: R package version 3.2.0.9000
+  notes: R package version 3.3.0
   url: https://reproducible.predictiveecology.org
 repository: https://CRAN.R-project.org/package=reproducible
 repository-code: https://github.com/PredictiveEcology/reproducible
 url: https://reproducible.predictiveecology.org
-date-released: '2026-08-25'
+date-released: '2026-12-10'
 contact:
 - family-names: McIntire
   given-names: Eliot J B
@@ -88,8 +88,7 @@ references:
   doi: 10.32614/R.manuals
   version: '>= 4.3'
 - type: software
-  title: cli
-  abstract: 'cli: Helpers for Developing Command Line Interfaces'
+  title: 'cli: Helpers for Developing Command Line Interfaces'
   notes: Imports
   url: https://cli.r-lib.org
   repository: https://CRAN.R-project.org/package=cli
@@ -100,8 +99,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.cli
 - type: software
-  title: data.table
-  abstract: 'data.table: Extension of `data.frame`'
+  title: 'data.table: Extension of `data.frame`'
   notes: Imports
   url: https://r-datatable.com
   repository: https://CRAN.R-project.org/package=data.table
@@ -138,8 +136,7 @@ references:
   doi: 10.32614/CRAN.package.data.table
   version: '>= 1.10.4'
 - type: software
-  title: digest
-  abstract: 'digest: Create Compact Hash Digests of R Objects'
+  title: 'digest: Create Compact Hash Digests of R Objects'
   notes: Imports
   url: https://eddelbuettel.github.io/digest/
   repository: https://CRAN.R-project.org/package=digest
@@ -148,11 +145,10 @@ references:
     given-names: Dirk
     email: edd@debian.org
     orcid: https://orcid.org/0000-0001-6419-907X
-  year: '2026'
+  year: '2025'
   doi: 10.32614/CRAN.package.digest
 - type: software
-  title: filelock
-  abstract: 'filelock: Portable File Locking'
+  title: 'filelock: Portable File Locking'
   notes: Imports
   url: https://r-lib.github.io/filelock/
   repository: https://CRAN.R-project.org/package=filelock
@@ -160,12 +156,11 @@ references:
   - family-names: Csárdi
     given-names: Gábor
     email: csardi.gabor@gmail.com
-  year: '2026'
+  year: '2023'
   doi: 10.32614/CRAN.package.filelock
   version: '>= 1.0.3'
 - type: software
-  title: fpCompare
-  abstract: 'fpCompare: Reliable Comparison of Floating Point Numbers'
+  title: 'fpCompare: Reliable Comparison of Floating Point Numbers'
   notes: Imports
   url: https://fpcompare.predictiveecology.org
   repository: https://CRAN.R-project.org/package=fpCompare
@@ -177,8 +172,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.fpCompare
 - type: software
-  title: fs
-  abstract: 'fs: Cross-Platform File System Operations Based on ''libuv'''
+  title: 'fs: Cross-Platform File System Operations Based on ''libuv'''
   notes: Imports
   url: https://fs.r-lib.org
   repository: https://CRAN.R-project.org/package=fs
@@ -192,8 +186,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.fs
 - type: software
-  title: lifecycle
-  abstract: 'lifecycle: Manage the Life Cycle of your Package Functions'
+  title: 'lifecycle: Manage the Life Cycle of your Package Functions'
   notes: Imports
   url: https://lifecycle.r-lib.org/
   repository: https://CRAN.R-project.org/package=lifecycle
@@ -208,8 +201,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.lifecycle
 - type: software
-  title: lobstr
-  abstract: 'lobstr: Visualize R Data Structures with Trees'
+  title: 'lobstr: Visualize R Data Structures with Trees'
   notes: Imports
   url: https://lobstr.r-lib.org/
   repository: https://CRAN.R-project.org/package=lobstr
@@ -220,8 +212,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.lobstr
 - type: software
-  title: methods
-  abstract: 'R: A Language and Environment for Statistical Computing'
+  title: 'R: A Language and Environment for Statistical Computing'
   notes: Imports
   authors:
   - name: R Core Team
@@ -233,47 +224,57 @@ references:
   year: '2026'
   doi: 10.32614/R.manuals
 - type: software
-  title: stats
-  abstract: 'R: A Language and Environment for Statistical Computing'
-  notes: Imports
+  title: 'xgboost: Extreme Gradient Boosting'
+  notes: Suggests
+  url: https://github.com/dmlc/xgboost
+  repository: https://CRAN.R-project.org/package=xgboost
   authors:
-  - name: R Core Team
-    website: https://ror.org/02zz1nj61
-  institution:
-    name: R Foundation for Statistical Computing
-    website: https://ror.org/05qewa988
-    address: Vienna, Austria
+  - family-names: Chen
+    given-names: Tianqi
+    email: tianqi.tchen@gmail.com
+  - family-names: He
+    given-names: Tong
+    email: hetong007@gmail.com
+  - family-names: Benesty
+    given-names: Michael
+    email: michael@benesty.fr
+  - family-names: Khotilovich
+    given-names: Vadim
+    email: khotilovich@gmail.com
+  - family-names: Tang
+    given-names: Yuan
+    email: terrytangyuan@gmail.com
+    orcid: https://orcid.org/0000-0001-5243-233X
+  - family-names: Cho
+    given-names: Hyunsu
+    email: chohyu01@cs.washington.edu
+  - family-names: Chen
+    given-names: Kailong
+  - family-names: Mitchell
+    given-names: Rory
+  - family-names: Cano
+    given-names: Ignacio
+  - family-names: Zhou
+    given-names: Tianyi
+  - family-names: Li
+    given-names: Mu
+  - family-names: Xie
+    given-names: Junyuan
+  - family-names: Lin
+    given-names: Min
+  - family-names: Geng
+    given-names: Yifeng
+  - family-names: Li
+    given-names: Yutian
+  - family-names: Yuan
+    given-names: Jiaming
+    email: jm.yuan@outlook.com
+  - family-names: Cortes
+    given-names: David
   year: '2026'
-  doi: 10.32614/R.manuals
+  doi: 10.32614/CRAN.package.xgboost
 - type: software
-  title: tools
-  abstract: 'R: A Language and Environment for Statistical Computing'
-  notes: Imports
-  authors:
-  - name: R Core Team
-    website: https://ror.org/02zz1nj61
-  institution:
-    name: R Foundation for Statistical Computing
-    website: https://ror.org/05qewa988
-    address: Vienna, Austria
-  year: '2026'
-  doi: 10.32614/R.manuals
-- type: software
-  title: utils
-  abstract: 'R: A Language and Environment for Statistical Computing'
-  notes: Imports
-  authors:
-  - name: R Core Team
-    website: https://ror.org/02zz1nj61
-  institution:
-    name: R Foundation for Statistical Computing
-    website: https://ror.org/05qewa988
-    address: Vienna, Austria
-  year: '2026'
-  doi: 10.32614/R.manuals
-- type: software
-  title: archive
-  abstract: 'archive: Multi-Format Archive and Compression Support'
+  title: 'archive: Multi-Format Archive and Compression Support'
   notes: Suggests
   url: https://archive.r-lib.org/
   repository: https://CRAN.R-project.org/package=archive
@@ -287,8 +288,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.archive
 - type: software
-  title: covr
-  abstract: 'covr: Test Coverage for Packages'
+  title: 'covr: Test Coverage for Packages'
   notes: Suggests
   url: https://covr.r-lib.org
   repository: https://CRAN.R-project.org/package=covr
@@ -299,8 +299,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.covr
 - type: software
-  title: curl
-  abstract: 'curl: A Modern and Flexible Web Client for R'
+  title: 'curl: A Modern and Flexible Web Client for R'
   notes: Suggests
   url: https://jeroen.r-universe.dev/curl
   repository: https://CRAN.R-project.org/package=curl
@@ -313,8 +312,7 @@ references:
   doi: 10.32614/CRAN.package.curl
   version: '>= 7.0.0'
 - type: software
-  title: DBI
-  abstract: 'DBI: R Database Interface'
+  title: 'DBI: R Database Interface'
   notes: Suggests
   url: https://dbi.r-dbi.org
   repository: https://CRAN.R-project.org/package=DBI
@@ -329,8 +327,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.DBI
 - type: software
-  title: future
-  abstract: 'future: Unified Parallel and Distributed Processing in R for Everyone'
+  title: 'future: Unified Parallel and Distributed Processing in R for Everyone'
   notes: Suggests
   url: https://future.futureverse.org
   repository: https://CRAN.R-project.org/package=future
@@ -342,8 +339,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.future
 - type: software
-  title: geodata
-  abstract: 'geodata: Access Geographic Data'
+  title: 'geodata: Access Geographic Data'
   notes: Suggests
   url: https://rspatial.github.io/geodata/
   repository: https://CRAN.R-project.org/package=geodata
@@ -355,24 +351,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.geodata
 - type: software
-  title: glue
-  abstract: 'glue: Interpreted String Literals'
-  notes: Suggests
-  url: https://glue.tidyverse.org/
-  repository: https://CRAN.R-project.org/package=glue
-  authors:
-  - family-names: Hester
-    given-names: Jim
-    orcid: https://orcid.org/0000-0002-2739-7082
-  - family-names: Bryan
-    given-names: Jennifer
-    email: jenny@posit.co
-    orcid: https://orcid.org/0000-0002-6983-2759
-  year: '2026'
-  doi: 10.32614/CRAN.package.glue
-- type: software
-  title: googledrive
-  abstract: 'googledrive: An Interface to Google Drive'
+  title: 'googledrive: An Interface to Google Drive'
   notes: Suggests
   url: https://googledrive.tidyverse.org
   repository: https://CRAN.R-project.org/package=googledrive
@@ -386,8 +365,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.googledrive
 - type: software
-  title: httr
-  abstract: 'httr: Tools for Working with URLs and HTTP'
+  title: 'httr: Tools for Working with URLs and HTTP'
   notes: Suggests
   url: https://httr.r-lib.org/
   repository: https://CRAN.R-project.org/package=httr
@@ -398,8 +376,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.httr
 - type: software
-  title: httr2
-  abstract: 'httr2: Perform HTTP Requests and Process the Responses'
+  title: 'httr2: Perform HTTP Requests and Process the Responses'
   notes: Suggests
   url: https://httr2.r-lib.org
   repository: https://CRAN.R-project.org/package=httr2
@@ -411,8 +388,7 @@ references:
   doi: 10.32614/CRAN.package.httr2
   version: '>= 1.2.1'
 - type: software
-  title: knitr
-  abstract: 'knitr: A General-Purpose Package for Dynamic Report Generation in R'
+  title: 'knitr: A General-Purpose Package for Dynamic Report Generation in R'
   notes: Suggests
   url: https://yihui.org/knitr/
   repository: https://CRAN.R-project.org/package=knitr
@@ -424,8 +400,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.knitr
 - type: software
-  title: parallel
-  abstract: 'R: A Language and Environment for Statistical Computing'
+  title: 'R: A Language and Environment for Statistical Computing'
   notes: Suggests
   authors:
   - name: R Core Team
@@ -437,8 +412,7 @@ references:
   year: '2026'
   doi: 10.32614/R.manuals
 - type: software
-  title: parallelly
-  abstract: 'parallelly: Enhancing the ''parallel'' Package'
+  title: 'parallelly: Enhancing the ''parallel'' Package'
   notes: Suggests
   url: https://parallelly.futureverse.org
   repository: https://CRAN.R-project.org/package=parallelly
@@ -450,8 +424,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.parallelly
 - type: software
-  title: qs2
-  abstract: 'qs2: Efficient Serialization of R Objects'
+  title: 'qs2: Efficient Serialization of R Objects'
   notes: Suggests
   url: https://github.com/qsbase/qs2
   repository: https://CRAN.R-project.org/package=qs2
@@ -462,8 +435,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.qs2
 - type: software
-  title: raster
-  abstract: 'raster: Geographic Data Analysis and Modeling'
+  title: 'raster: Geographic Data Analysis and Modeling'
   notes: Suggests
   url: https://rspatial.org/raster
   repository: https://CRAN.R-project.org/package=raster
@@ -472,12 +444,11 @@ references:
     given-names: Robert J.
     email: r.hijmans@gmail.com
     orcid: https://orcid.org/0000-0001-5872-2872
-  year: '2026'
+  year: '2025'
   doi: 10.32614/CRAN.package.raster
   version: '>= 3.5-15'
 - type: software
-  title: RCurl
-  abstract: 'RCurl: General Network (HTTP/FTP/...) Client Interface for R'
+  title: 'RCurl: General Network (HTTP/FTP/...) Client Interface for R'
   notes: Suggests
   url: https://codeberg.org/aitap/RCurl
   repository: https://CRAN.R-project.org/package=RCurl
@@ -490,8 +461,7 @@ references:
   doi: 10.32614/CRAN.package.RCurl
   version: '>= 1.95-4.8'
 - type: software
-  title: rlang
-  abstract: 'rlang: Functions for Base Types and Core R and ''Tidyverse'' Features'
+  title: 'rlang: Functions for Base Types and Core R and ''Tidyverse'' Features'
   notes: Suggests
   url: https://rlang.r-lib.org
   repository: https://CRAN.R-project.org/package=rlang
@@ -505,8 +475,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.rlang
 - type: software
-  title: rmarkdown
-  abstract: 'rmarkdown: Dynamic Documents for R'
+  title: 'rmarkdown: Dynamic Documents for R'
   notes: Suggests
   url: https://pkgs.rstudio.com/rmarkdown/
   repository: https://CRAN.R-project.org/package=rmarkdown
@@ -549,8 +518,23 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.rmarkdown
 - type: software
-  title: RSQLite
-  abstract: 'RSQLite: SQLite Interface for R'
+  title: 'RPostgres: C++ Interface to PostgreSQL'
+  notes: Suggests
+  url: https://rpostgres.r-dbi.org
+  repository: https://CRAN.R-project.org/package=RPostgres
+  authors:
+  - family-names: Wickham
+    given-names: Hadley
+  - family-names: Ooms
+    given-names: Jeroen
+  - family-names: Müller
+    given-names: Kirill
+    email: kirill@cynkra.com
+    orcid: https://orcid.org/0000-0002-1416-3412
+  year: '2026'
+  doi: 10.32614/CRAN.package.RPostgres
+- type: software
+  title: 'RSQLite: SQLite Interface for R'
   notes: Suggests
   url: https://rsqlite.r-dbi.org
   repository: https://CRAN.R-project.org/package=RSQLite
@@ -568,8 +552,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.RSQLite
 - type: software
-  title: R.utils
-  abstract: 'R.utils: Various Programming Utilities'
+  title: 'R.utils: Various Programming Utilities'
   notes: Suggests
   url: https://henrikbengtsson.github.io/R.utils/
   repository: https://CRAN.R-project.org/package=R.utils
@@ -577,11 +560,10 @@ references:
   - family-names: Bengtsson
     given-names: Henrik
     email: henrikb@braju.com
-  year: '2026'
+  year: '2025'
   doi: 10.32614/CRAN.package.R.utils
 - type: software
-  title: rvest
-  abstract: 'rvest: Easily Harvest (Scrape) Web Pages'
+  title: 'rvest: Easily Harvest (Scrape) Web Pages'
   notes: Suggests
   url: https://rvest.tidyverse.org/
   repository: https://CRAN.R-project.org/package=rvest
@@ -589,11 +571,10 @@ references:
   - family-names: Wickham
     given-names: Hadley
     email: hadley@posit.co
-  year: '2026'
+  year: '2025'
   doi: 10.32614/CRAN.package.rvest
 - type: software
-  title: sf
-  abstract: 'sf: Simple Features for R'
+  title: 'sf: Simple Features for R'
   notes: Suggests
   url: https://r-spatial.github.io/sf/
   repository: https://CRAN.R-project.org/package=sf
@@ -605,8 +586,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.sf
 - type: software
-  title: sp
-  abstract: 'sp: Classes and Methods for Spatial Data'
+  title: 'sp: Classes and Methods for Spatial Data'
   notes: Suggests
   url: https://github.com/edzer/sp/
   repository: https://CRAN.R-project.org/package=sp
@@ -621,8 +601,7 @@ references:
   doi: 10.32614/CRAN.package.sp
   version: '>= 1.4-2'
 - type: software
-  title: terra
-  abstract: 'terra: Spatial Data Analysis'
+  title: 'terra: Spatial Data Analysis'
   notes: Suggests
   url: https://rspatial.org/
   repository: https://CRAN.R-project.org/package=terra
@@ -647,8 +626,7 @@ references:
   doi: 10.32614/CRAN.package.terra
   version: '>= 1.7-20'
 - type: software
-  title: testthat
-  abstract: 'testthat: Unit Testing for R'
+  title: 'testthat: Unit Testing for R'
   notes: Suggests
   url: https://testthat.r-lib.org
   repository: https://CRAN.R-project.org/package=testthat
@@ -659,8 +637,7 @@ references:
   year: '2026'
   doi: 10.32614/CRAN.package.testthat
 - type: software
-  title: withr
-  abstract: 'withr: Run Code ''With'' Temporarily Modified Global State'
+  title: 'withr: Run Code ''With'' Temporarily Modified Global State'
   notes: Suggests
   url: https://withr.r-lib.org
   repository: https://CRAN.R-project.org/package=withr
