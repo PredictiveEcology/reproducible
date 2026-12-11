@@ -112,3 +112,12 @@ test_that("prepInputs COG fast-path works with cropTo/maskTo (stays in native CR
   expect_true(.isSpatRaster(result))
   expect_gt(terra::ncell(result), 0L)
 })
+
+test_that("a user agent the user set goes to GDAL for the COG read; the default does not", {
+  withr::local_options(reproducible.useragent = "Mozilla/5.0 test")
+  expect_identical(.cogGdalOpts()[["GDAL_HTTP_USERAGENT"]], "Mozilla/5.0 test")
+  withr::local_options(reproducible.useragent = .defaultUserAgent)
+  expect_false("GDAL_HTTP_USERAGENT" %in% names(.cogGdalOpts()))
+  withr::local_options(reproducible.useragent = NULL)
+  expect_false("GDAL_HTTP_USERAGENT" %in% names(.cogGdalOpts()))
+})
