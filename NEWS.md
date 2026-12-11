@@ -1,3 +1,9 @@
+# reproducible (development version)
+
+## Bug fixes
+
+* A COG read (`prepInputs()` with `to`, `cropTo` or `maskTo` on a `.tif` URL) now sends GDAL the user agent the user set in `reproducible.useragent`, as downloads already do. NRCan's download host answers 403 to a range request without a browser user agent, so the windowed read failed and `prepInputs()` downloaded the whole file (3.4 GB for one SCANFI v3 land-cover year). The package default is not sent.
+
 # reproducible 3.3.0
 
 ## New features

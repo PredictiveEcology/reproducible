@@ -64,10 +64,7 @@ prepInputsCOG <- function(url,
   # (over https only, "2TLS": plain http stays on HTTP/1.1, as some proxies mishandle the
   # upgrade), and don't list the remote "directory" on open. A 300 km x 300 km read of a SCANFI v2
   # layer (100 million cells) went from about 40 s to 8 s. Options the user has set are left alone.
-  gdalOpts <- c(GDAL_NUM_THREADS = "4",
-                GDAL_HTTP_MULTIPLEX = "YES", GDAL_HTTP_VERSION = "2TLS",
-                GDAL_HTTP_MERGE_CONSECUTIVE_RANGES = "YES",
-                GDAL_DISABLE_READDIR_ON_OPEN = "EMPTY_DIR", VSI_CACHE = "TRUE")
+  gdalOpts <- .cogGdalOpts()
   oldGdal <- terra::getGDALconfig(names(gdalOpts))
   gdalOpts <- gdalOpts[!nzchar(oldGdal)]
   if (length(gdalOpts)) {
@@ -157,4 +154,19 @@ prepInputsCOG <- function(url,
   if (!all(is.finite(pts)))
     stop("`to` has edge points with no position in the remote file's CRS")
   terra::union(terra::ext(pts), terra::ext(terra::project(r, crs)))
+}
+
+## GDAL settings for a COG read (see prepInputsCOG). A user agent the user set in
+## `reproducible.useragent` goes to GDAL too, as the downloads send it (.dlUserAgent): NRCan's download
+## host answers 403 to a range request without a browser one, and the read then falls back to downloading
+## the whole file. The package default is not sent; GDAL keeps its own.
+.cogGdalOpts <- function() {
+  opts <- c(GDAL_NUM_THREADS = "4",
+            GDAL_HTTP_MULTIPLEX = "YES", GDAL_HTTP_VERSION = "2TLS",
+            GDAL_HTTP_MERGE_CONSECUTIVE_RANGES = "YES",
+            GDAL_DISABLE_READDIR_ON_OPEN = "EMPTY_DIR", VSI_CACHE = "TRUE")
+  ua <- getOption("reproducible.useragent")
+  if (!is.null(ua) && nzchar(ua) && !identical(ua, .defaultUserAgent))
+    opts <- c(opts, GDAL_HTTP_USERAGENT = ua)
+  opts
 }
