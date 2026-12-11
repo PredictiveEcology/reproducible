@@ -52,7 +52,7 @@
          .message$installArchiveBinary)
 
 .message$missingUnrarTxt <-
-  "The archive is a 'rar' archive; your system does not have unrar or 7zip"
+  "Neither '7z' nor 'unrar' was found; one is needed for .rar and .7z archives, and '7z' for any archive over 2 GB"
 
 ## `withInstall = FALSE` for the call site that only states the problem.
 .message$missingUnrar <- function(withInstall = TRUE) {

@@ -73,7 +73,7 @@ Cache <- function(FUN, ..., dryRun = getOption("reproducible.dryRun", FALSE),
   # Skip Cache if user passes useCache = FALSE or 0 or nesting level is deeper than useCache
   useCache <- useCacheFromNested(useCache)
   if (isFALSE(useCache))
-    return(skipCache(FUN, ..., usesDots = callList$usesDots, useCache = useCache,
+    return(skipCache(FUN, ..., usesDots = callList$usesDots, FUNorig = callList$FUNorig, useCache = useCache,
                      functionName = format(callList$FUNorig), verbose = verbose, .callingEnv = .callingEnv))
 
   # Harmonize call so the different versions are all cannonical, now that useCache = FALSE is past
@@ -327,7 +327,7 @@ cache2 <- Cache
 .needsExclusive <- ".needsExclusive"
 
 
-skipCache <- function(FUN, ..., usesDots, functionName, useCache, verbose, .callingEnv) {
+skipCache <- function(FUN, ..., usesDots, FUNorig = NULL, functionName, useCache, verbose, .callingEnv) {
   .message$useCacheIsFALSE(.pkgEnv$.reproEnv2$nestLevel - 1, # original Cache counted differently; use -1 here
                            functionName = functionName, useCache = useCache, verbose = verbose)
   if (isTRUE(usesDots)) {
@@ -340,8 +340,18 @@ skipCache <- function(FUN, ..., usesDots, functionName, useCache, verbose, .call
     ## was simply ignored. Only a function takes the dots; anything else is the result.
     if (is.function(FUN)) FUN(...) else FUN
   } else {
-    eval(FUN, envir = .callingEnv)
+    out <- eval(FUN, envir = .callingEnv)
+    ## Cache(fn) with no arguments: a function named, not a call, which the cached path calls
+    ## (`fn`, `pkg::fn`, `pkg:::fn`). Returning `fn` itself gave .testForArchiveExtract() a
+    ## function instead of the path to 7z (#713). A call whose value is a function, e.g.
+    ## Cache(makeFn()), is a value and is returned as it is.
+    if (is.function(out) && .isFunctionName(FUNorig)) out() else out
   }
+}
+
+.isFunctionName <- function(x) {
+  is.name(x) ||
+    (is.call(x) && (identical(x[[1]], quote(`::`)) || identical(x[[1]], quote(`:::`))))
 }
 
 

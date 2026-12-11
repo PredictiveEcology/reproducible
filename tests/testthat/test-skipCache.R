@@ -35,3 +35,30 @@ test_that("useCache = TRUE is unchanged by the bypass fix", {
   expect_equal(c(Cache(f, 2, k = 3, cachePath = tmpCache)), 6)
   expect_gt(NROW(showCache(tmpCache, verbose = -2)), 0L)
 })
+
+## Cache(fn), a function with no arguments, calls fn() when caching is on. With useCache = FALSE
+## skipCache() returned fn itself, so .testForArchiveExtract() got a function instead of the path
+## to 7z, and prepInputs() could not read any archive over 2 GB (#713).
+test_that("useCache = FALSE calls a function given with no arguments, as caching does (#713)", {
+  testInit(opts = list(reproducible.useMemoise = FALSE))
+  f <- function() 42
+  factory <- function() function() "made"
+
+  forms <- function() list(
+    bare = Cache(f, userTags = "a", cachePath = tmpCache),
+    ns = Cache(base::Sys.getpid, cachePath = tmpCache),
+    nsInternal = Cache(reproducible:::.archiveExtractBinary, cachePath = tmpCache),
+    ## a call whose value is a function: that value, not called
+    factory = Cache(factory(), cachePath = tmpCache)
+  )
+  on <- lapply(forms(), function(x) { attributes(x) <- NULL; x })
+  withr::with_options(list(reproducible.useCache = FALSE), off <- forms())
+
+  expect_identical(off$bare, 42)
+  expect_identical(off$ns, Sys.getpid())
+  expect_identical(off$nsInternal, .archiveExtractBinary())
+  expect_true(is.function(off$factory))
+  expect_identical(off$factory(), "made")
+  ## the same results as with caching on
+  for (nm in c("bare", "ns")) expect_identical(off[[nm]], on[[nm]], info = nm)
+})
