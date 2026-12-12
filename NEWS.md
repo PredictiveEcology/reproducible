@@ -4,6 +4,8 @@
 
 * A COG read (`prepInputs()` with `to`, `cropTo` or `maskTo` on a `.tif` URL) now sends GDAL the user agent the user set in `reproducible.useragent`, as downloads already do. NRCan's download host answers 403 to a range request without a browser user agent, so the windowed read failed and `prepInputs()` downloaded the whole file (3.4 GB for one SCANFI v3 land-cover year). The package default is not sent.
 
+* With `options(reproducible.useCache = FALSE)`, `Cache(fn)` (a function given with no arguments, e.g. `Cache(pkg::fn)`) returned the function instead of calling it, as `Cache()` does when caching is on. `prepInputs()` then could not read any archive over 2 GB, failing with "cannot coerce type 'closure' to vector of type 'character'" (#713). The message when neither `7z` nor `unrar` is found no longer calls every archive a 'rar' archive, and says `7z` is needed for any archive over 2 GB.
+
 # reproducible 3.3.0
 
 ## New features

@@ -1615,10 +1615,7 @@ appendChecksumsTable <- function(checkSumFilePath, filesToChecksum,
     }
     if (is.null(extractSystemCallPath)) {
       clearCache(userTags = usrTg, ask = FALSE)
-      stop(
-        "prepInputs did not find '7-Zip' nor 'unrar' installed.",
-        " Please install it before running prepInputs for a '.rar' archive"
-      )
+      stop(.message$missingUnrar(), call. = FALSE)
     }
   }
   return(extractSystemCallPath)
