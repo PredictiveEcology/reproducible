@@ -16,6 +16,8 @@ jobs:
     uses: PredictiveEcology/actions/.github/workflows/R-CMD-check.yaml@main
     secrets: inherit
     with:
+      # A Postgres server on the ubuntu-latest (release) leg: tests/test-all.R runs the cache tests against it.
+      postgres: true
       extra-packages: |
         rspatial/geodata
       # Run \dontrun / \donttest examples the way CRAN's incoming checks do.
