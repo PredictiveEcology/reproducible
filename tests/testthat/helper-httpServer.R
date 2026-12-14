@@ -5,15 +5,21 @@
 ## `body` is served at /<name>; everything else is a 404. The first `dropFirst` GETs send the
 ## headers and only a third of the body, then close the connection. Returns the base url and a
 ## function that stops the server.
-## The first `expiredFirst` GETs are answered `618 jwt:expired`, as GitHub does when a signed
-## release-asset redirect has expired.
+## The first `expiredFirst` GETs are answered `transientStatus` (default `618 jwt:expired`, as
+## GitHub does when a signed release-asset redirect has expired; 408 is a request timeout).
+## `etag = NULL` sends no ETag. `extraHeaders` (e.g. "Content-Encoding: gzip") are added to every
+## answer. The first `corruptFirst` GETs send a body of the right length with its first byte
+## changed (differently each time).
 ## With `cutAt > 0`, every GET sends at most `cutAt` bytes of its body, waits a second (so the
 ## client has read them) and closes the connection, as a server that ends each transfer at a
 ## fixed byte count. `ranges = "honour"` advertises
 ## `Accept-Ranges: bytes` and answers `Range: bytes=N-` with 206 and the tail; `"ignore"`
 ## advertises it but answers every GET with 200 and the whole body; `"none"` does neither.
 ## Each request line is appended to `<dir>/requests.log` (method, path, Range header).
-startTestHttpServer <- function(body, name = "file.bin", dropFirst = 0L, expiredFirst = 0L, etag = '"abc123"',
+startTestHttpServer <- function(body, name = "file.bin", dropFirst = 0L, expiredFirst = 0L,
+                                transientStatus = 618L,
+                                corruptFirst = 0L, extraHeaders = character(),
+                                etag = '"abc123"',
                                 cutAt = 0, ranges = c("none", "honour", "ignore"),
                                 dir = tempfile("httpServer")) {
   ranges <- match.arg(ranges)
@@ -51,7 +57,9 @@ startTestHttpServer <- function(body, name = "file.bin", dropFirst = 0L, expired
     '  if (identical(parts[1], "GET")) {',
     '    reqs <- reqs + 1L',
     sprintf('    if (reqs <= %dL) {', as.integer(expiredFirst)),
-    '      writeBin(charToRaw("HTTP/1.1 618 jwt:expired\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n"), con)',
+    sprintf(paste0('      writeBin(charToRaw("HTTP/1.1 %d Transient\\r\\nContent-Length: 0\\r\\n',
+                   'Connection: close\\r\\n\\r\\n"), con)'),
+            as.integer(transientStatus)),
     '      close(con); next',
     '    }',
     '  }',
@@ -68,11 +76,15 @@ startTestHttpServer <- function(body, name = "file.bin", dropFirst = 0L, expired
     '                if (from > 0) paste0("Content-Range: bytes ", format(from, scientific = FALSE), "-",',
     '                                     length(body) - 1, "/", length(body), "\\r\\n"),',
     '                "Content-Length: ", length(slice), "\\r\\n",',
-    sprintf('                "ETag: %s\\r\\nConnection: close\\r\\n\\r\\n")', gsub('"', '\\\\"', etag)),
+    sprintf('                "%s%sConnection: close\\r\\n\\r\\n")',
+            if (length(extraHeaders)) paste0(extraHeaders, "\\r\\n", collapse = "") else "",
+            if (is.null(etag)) "" else paste0("ETag: ", gsub('"', '\\\\"', etag), "\\r\\n")),
     '  writeBin(charToRaw(hdr), con)',
     '  if (identical(parts[1], "GET")) {',
     '    gets <- gets + 1L',
     sprintf('    if (gets <= %dL) slice <- slice[seq_len(length(body) %%/%% 3)]', as.integer(dropFirst)),
+    sprintf('    if (gets <= %dL) slice[1] <- as.raw(bitwXor(as.integer(slice[1]), gets))',
+            as.integer(corruptFirst)),
     sprintf('    cut <- %s > 0 && length(slice) > %s', format(cutAt, scientific = FALSE),
             format(cutAt, scientific = FALSE)),
     sprintf('    if (cut) slice <- slice[seq_len(%s)]', format(cutAt, scientific = FALSE)),
