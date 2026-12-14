@@ -405,7 +405,7 @@ pp_checksums_init <- function(ctx) {
   # local re-verification.
   filesPreVerified <- character()
   if (length(filesToCheck)) {
-    sharedRoots <- .getDestinationPathShared()
+    sharedRoots <- .sharedPathFor(ctx$destinationPath)
     sidecarDirs <- unique(c(ctx$destinationPath, .sharedDirsFor(sharedRoots, ctx$archive), sharedRoots))
     hasSidecar <- vapply(filesToCheck, function(f) {
       sidecars <- .findRemoteHashSidecars(basename2(f), sidecarDirs)
@@ -2562,7 +2562,7 @@ setupArchive <- function(archive, destinationPath) {
 
 runChecksums <- function(destinationPath, checkSumFilePath, filesToCheck, verbose,
                          archive = NULL) {
-  sharedRoots <- .getDestinationPathShared()
+  sharedRoots <- .sharedPathFor(destinationPath)
   if (!is.null(sharedRoots)) {
     sharedRoots <- checkPath(sharedRoots, create = TRUE)
     sharedRoots <- path.expand(sharedRoots)
@@ -2816,7 +2816,7 @@ messageChecksummingAllFiles <- "Checksumming all files in archive"
 ## (the stash is scoped per archive by .sharedDirsFor()), otherwise the target file.
 ## NULL means there is nothing shared to serialise on, so the caller runs unlocked.
 .stashLockKey <- function(ctx) {
-  sharedRoot <- .getDestinationPathShared()
+  sharedRoot <- .sharedPathFor(ctx$destinationPath)
   if (is.null(sharedRoot)) return(NULL)
   nm <- if (!isNULLorNA(ctx$archive)) basename2(ctx$archive[1]) else
     if (!is.null(ctx$targetFile)) basename2(ctx$targetFile[1]) else
@@ -2877,7 +2877,7 @@ messageChecksummingAllFiles <- "Checksumming all files in archive"
   if (is.logical(purge)) purge <- as.integer(purge)
   if (!isTRUE(purge == 7L)) return(ctx)
 
-  sharedRoots <- .getDestinationPathShared()
+  sharedRoots <- .sharedPathFor(ctx$destinationPath)
   dirs <- unique(c(ctx$destinationPath, .sharedDirsFor(sharedRoots, ctx$archive)))
   files <- .purgeRefreshFiles(ctx, dirs)
   if (!length(files)) return(ctx)
@@ -2980,8 +2980,8 @@ messageChecksummingAllFiles <- "Checksumming all files in archive"
 }
 
 ## The copies of `files` in destinationPathShared, for messages that need to name them.
-.sharedCopiesOf <- function(files, archive = NULL) {
-  sharedRoots <- .getDestinationPathShared()
+.sharedCopiesOf <- function(files, archive = NULL, destinationPath = NULL) {
+  sharedRoots <- .sharedPathFor(destinationPath)
   if (is.null(sharedRoots) || !length(files)) return(character())
   dirs <- unique(c(.sharedDirsFor(sharedRoots, archive), sharedRoots))
   p <- unlist(lapply(dirs, function(d) file.path(d, basename2(files))))

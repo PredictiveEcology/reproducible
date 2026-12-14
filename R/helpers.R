@@ -922,6 +922,46 @@ detectActiveCores <- function(pattern = "", minCPU = 50) {
   if (is.null(oldVal)) FALSE else oldVal
 }
 
+## Whether a hard link from `sharedDir` into `destDir` works. Hard links cannot cross
+## filesystems, and linkOrCopy() then copies: a full copy in the shared folder plus one in
+## every destinationPath, which is worse than no shared folder. Checked with a probe file.
+.canHardLink <- function(sharedDir, destDir) {
+  if (identical(normPath(sharedDir), normPath(destDir))) return(TRUE) # nothing to link
+  ok <- tryCatch({
+    dir.create(sharedDir, recursive = TRUE, showWarnings = FALSE)
+    dir.create(destDir, recursive = TRUE, showWarnings = FALSE)
+    probe <- file.path(sharedDir, paste0(".reproducibleLinkProbe_", rndstr(1, 8)))
+    linked <- file.path(destDir, basename(probe))
+    on.exit(unlink(c(probe, linked)), add = TRUE)
+    file.create(probe) && suppressWarnings(file.link(probe, linked))
+  }, error = function(e) FALSE)
+  isTRUE(ok)
+}
+
+## The shared folder(s) to use for `destinationPath`: `.getDestinationPathShared()`, minus any
+## that cannot hard-link into `destinationPath` (other filesystem, or not writable), which are
+## warned about once per pair and then treated as if the option were unset. `NULL` if none.
+## With `destinationPath = NULL` nothing is checked.
+.sharedPathFor <- function(destinationPath = NULL) {
+  shared <- .getDestinationPathShared()
+  if (is.null(shared) || length(destinationPath) != 1L || is.na(destinationPath) ||
+      !nzchar(destinationPath))
+    return(shared)
+  keep <- vapply(shared, function(sh) {
+    key <- paste(normPath(sh), normPath(destinationPath), sep = " -> ")
+    if (is.null(.pkgEnv$sharedLinkOk[[key]])) {
+      .pkgEnv$sharedLinkOk[[key]] <- .canHardLink(sh, destinationPath)
+      if (!.pkgEnv$sharedLinkOk[[key]])
+        warning("reproducible.destinationPathShared ('", sh, "') is on a different filesystem ",
+                "from destinationPath ('", destinationPath, "') or cannot be written; hard ",
+                "links are impossible, so it is not used for this destinationPath. Put both ",
+                "on the same filesystem to share downloads.", call. = FALSE)
+    }
+    .pkgEnv$sharedLinkOk[[key]]
+  }, logical(1))
+  if (any(keep)) shared[keep] else NULL
+}
+
 # Deprecated wrappers — to be removed in a future release; preserved only so
 # any out-of-tree code that referenced the previous (branch-only) names still
 # resolves until callers can be updated.

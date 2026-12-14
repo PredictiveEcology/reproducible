@@ -1313,7 +1313,7 @@ appendChecksumsTable <- function(checkSumFilePath, filesToChecksum,
   ## branch in downloadRemote() -- an error under the default overwrite = FALSE, and a
   ## private re-extraction that replaced the stash under overwrite = TRUE. Either way the
   ## hardlink count never climbed past 2, so every study area kept its own copy.
-  rip <- .sharedDirsFor(.getDestinationPathShared(), archive)
+  rip <- .sharedDirsFor(.sharedPathFor(destinationPath), archive)
   checkSumFilePaths <- if (!is.null(rip)) {
     unique(c(checkSumFilePath, file.path(rip, basename(checkSumFilePath))))
   } else {

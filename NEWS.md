@@ -2,6 +2,12 @@
 
 ## New features
 
+* `reproducible.destinationPathShared` is now used for a `destinationPath` only if a hard link from
+  the shared folder into it works. On a different filesystem it used to fall back to copying: a full
+  copy in the shared folder plus one in every `destinationPath`. Now it is skipped for that
+  `destinationPath`, with one warning per pair of folders, and the download goes only to
+  `destinationPath`. Put both on one filesystem to share downloads.
+
 * A plain-url download (`dlGeneric()`, so `prepInputs()` too) now checked against the content hash the server gives for it (an md5, sha1 or sha256 ETag in the answer to the download), unless the body is encoded or the object is server-side encrypted. A file that does not match is downloaded once more. If the second copy is the same as the first, the ETag is not a content hash (as on GitLab, Gitea and Hugging Face) and the file is kept. If the two copies differ and neither matches, it stops and names the url and both hashes, and records nothing for the file. Before, only the file size was checked.
 
 ## Bug fixes
