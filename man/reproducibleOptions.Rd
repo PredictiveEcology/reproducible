@@ -103,7 +103,7 @@ dynamic terminal the native in-place bar is used and this has no effect.
 \item{\code{download.resumeTries}}{
 Default: \code{5L}. When a single-stream download ends before the server's
 \code{Content-Length} (the connection dropped part-way through the body) and the
-server advertises \verb{Accept-Ranges: bytes}, \code{\link[=dlGeneric]{dlGeneric()}} asks for the rest
+server advertises \code{Accept-Ranges: bytes}, \code{\link[=dlGeneric]{dlGeneric()}} asks for the rest
 with \verb{Range: bytes=<bytes received>-}, one connection at a time, and appends
 it to the partial file. This is the maximum number of such requests per
 download. A server that answers \code{200} instead of \verb{206 Partial Content} is
@@ -611,6 +611,12 @@ released, so lock files exist only while in use. Needs a \code{filelock} whose \
 Windows, the files are kept as before. Set it to \code{FALSE} while processes with an older
 \code{filelock} share a cache or lock files with newer ones: an older \code{filelock} does not notice
 that a file it waits on was deleted, so it could hold a lock at the same time as a newer one.
+}
+\item{\code{stalePartHours}}{
+Default: \code{24}. When a download starts in a folder, the \code{.part} files and
+\verb{.reproducibleDownload_*} staging folders that killed downloads (e.g. a Slurm time limit)
+left in that folder are removed if nothing in them has changed for this many hours.
+Younger ones are kept, as a download running now may be writing them. \code{NA} turns it off.
 }
 \item{\code{useragent}}{
 Default: \code{"https://github.com/PredictiveEcology/reproducible"}.

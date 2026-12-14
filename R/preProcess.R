@@ -2671,16 +2671,48 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
 #' on the same file system as its destination the finished file is also hard-linked into place
 #' rather than copied a second time. Falls back to [tempdir2()] when there is no
 #' `destinationPath` or the folder cannot be made. The caller removes it.
+#' Before making it, leftovers of killed downloads in `destinationPath` are removed
+#' ([.sweepStaleDownloadParts()]).
 #' @param destinationPath The folder the download is for, or `NULL`.
 #' @return The path of an existing, empty folder.
 #' @keywords internal
 #' @noRd
 .downloadStagingDir <- function(destinationPath) {
   if (length(destinationPath) == 1L && !is.na(destinationPath) && nzchar(destinationPath)) {
+    .sweepStaleDownloadParts(destinationPath)
     d <- file.path(destinationPath, paste0(".reproducibleDownload_", rndstr(1, 8)))
     if (isTRUE(dir.create(d, recursive = TRUE, showWarnings = FALSE))) return(normPath(d))
   }
   tempdir2(rndstr(1, 6))
+}
+
+#' Remove what killed downloads left in `destinationPath`
+#'
+#' A download killed outright (SIGKILL, e.g. a Slurm time limit) never runs its `on.exit()`, so its
+#' `.reproducibleDownload_*` staging folder and the `.<name>.<random>.part` file in it stay for
+#' good; on a shared download folder they pile up. Removed here: those folders and `.part` files
+#' of that name, whose newest modification time (of the folder and everything in it) is older than
+#' `reproducible.stalePartHours`. Anything younger may belong to a download running now, anything
+#' with another name is not ours, and symlinks are left alone. A failure to delete is ignored.
+#' @param destinationPath The folder a download is about to start in.
+#' @param hours Age in hours; `NA` or a negative number turns the sweep off.
+#' @return `NULL`, invisibly.
+#' @keywords internal
+#' @noRd
+.sweepStaleDownloadParts <- function(destinationPath,
+                                     hours = getOption("reproducible.stalePartHours", 24)) {
+  if (!isTRUE(hours >= 0) || !dir.exists(destinationPath)) return(invisible(NULL))
+  cutoff <- Sys.time() - hours * 3600
+  fs <- list.files(destinationPath, pattern = "^\\.reproducibleDownload_[^/]+$|^\\..+\\.part$",
+                   all.files = TRUE, full.names = TRUE, include.dirs = TRUE, no.. = TRUE)
+  fs <- fs[!nzchar(Sys.readlink(fs))]
+  for (f in fs) {
+    inside <- list.files(f, all.files = TRUE, full.names = TRUE, recursive = TRUE,
+                         include.dirs = TRUE, no.. = TRUE)
+    newest <- max(file.mtime(c(f, inside)), na.rm = TRUE)
+    if (isTRUE(newest < cutoff)) try(unlink(f, recursive = TRUE), silent = TRUE)
+  }
+  invisible(NULL)
 }
 
 #' The sidecars that still vouch for `localFile`

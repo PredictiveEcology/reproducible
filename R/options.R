@@ -632,6 +632,12 @@
 #'     `filelock` share a cache or lock files with newer ones: an older `filelock` does not notice
 #'     that a file it waits on was deleted, so it could hold a lock at the same time as a newer one.
 #'   }
+#'   \item{`stalePartHours`}{
+#'     Default: `24`. When a download starts in a folder, the `.part` files and
+#'     `.reproducibleDownload_*` staging folders that killed downloads (e.g. a Slurm time limit)
+#'     left in that folder are removed if nothing in them has changed for this many hours.
+#'     Younger ones are kept, as a download running now may be writing them. `NA` turns it off.
+#'   }
 #'   \item{`useragent`}{
 #'     Default: `"https://github.com/PredictiveEcology/reproducible"`.
 #'     User agent for downloads using this package.
@@ -701,6 +707,7 @@ reproducibleOptions <- function() {
     )),
     reproducible.showSimilar = FALSE,
     reproducible.showSimilarDepth = 3,
+    reproducible.stalePartHours = 24,
     reproducible.tempPath = file.path(tempdir(), "reproducible"),
     reproducible.testCharacterAsFile = FALSE,
     reproducible.timeout = 12000,
