@@ -7,7 +7,7 @@
 ## function that stops the server.
 ## The first `expiredFirst` GETs are answered `transientStatus` (default `618 jwt:expired`, as
 ## GitHub does when a signed release-asset redirect has expired; 408 is a request timeout).
-## `extraHeaders` (e.g. "Content-Encoding: gzip") are added to every answer.
+## `etag = NULL` sends no ETag. `extraHeaders` (e.g. "Content-Encoding: gzip") are added to every answer.
 ## The first `corruptFirst` GETs send a body of the right length with its first byte changed (differently each time).
 ## With `cutAt > 0`, every GET sends at most `cutAt` bytes of its body, waits a second (so the
 ## client has read them) and closes the connection, as a server that ends each transfer at a
@@ -75,9 +75,9 @@ startTestHttpServer <- function(body, name = "file.bin", dropFirst = 0L, expired
     '                if (from > 0) paste0("Content-Range: bytes ", format(from, scientific = FALSE), "-",',
     '                                     length(body) - 1, "/", length(body), "\\r\\n"),',
     '                "Content-Length: ", length(slice), "\\r\\n",',
-    sprintf('                "%sETag: %s\\r\\nConnection: close\\r\\n\\r\\n")',
+    sprintf('                "%s%sConnection: close\\r\\n\\r\\n")',
             if (length(extraHeaders)) paste0(extraHeaders, "\\r\\n", collapse = "") else "",
-            gsub('"', '\\\\"', etag)),
+            if (is.null(etag)) "" else paste0("ETag: ", gsub('"', '\\\\"', etag), "\\r\\n")),
     '  writeBin(charToRaw(hdr), con)',
     '  if (identical(parts[1], "GET")) {',
     '    gets <- gets + 1L',

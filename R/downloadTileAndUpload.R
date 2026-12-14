@@ -939,7 +939,7 @@ numCoresToUse <- function(min = 2, max = NULL) {
 #   anything else  -> "etag-opaque" (weak ETags, server-derived, unknown)
 .classifyRemoteHashAlgo <- function(hash, isGDurl = FALSE) {
   if (isTRUE(isGDurl)) return("md5")
-  if (is.null(hash) || is.na(hash) || !is.character(hash) || !nzchar(hash))
+  if (length(hash) != 1L || is.na(hash) || !is.character(hash) || !nzchar(hash))
     return("etag-opaque")
   hl <- tolower(hash)
   if (grepl("^[0-9a-f]{32}$", hl)) return("md5")

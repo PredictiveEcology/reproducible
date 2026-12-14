@@ -1422,34 +1422,61 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 
   res <- .dlGenericFetch(url, destinationPath, destFile, bn, wasRemapped, verbose)
   ## The bytes just written are the bytes at `url`: the one place they can be checked against what
-  ## the server's answer to this GET says they are (a path with no answer, e.g. a resumed or
-  ## ranged download, is not checked). A mismatch is fetched once more. A server's hex ETag is
-  ## not always a content hash (Gitea, GitLab and Hugging Face give a git blob hash), so a second
-  ## download that is the same as the first is accepted; only two different ones stop.
+  ## the server's answer to this GET says they are; see .dlVerifyHash().
   expected <- attr(res, "remoteHash")
   attr(res, "remoteHash") <- NULL
-  if (!is.null(expected)) {
-    first <- .dlDigest(destFile, expected$algorithm)
-    if (!identical(first, tolower(expected$hash))) {
-      messagePreProcess("The download of ", url, " does not match the ", expected$algorithm,
-                        " the server gives for it; downloading it again", verbose = verbose)
-      unlink(destFile)
-      res <- .dlGenericFetch(url, destinationPath, destFile, bn, wasRemapped, verbose)
-      attr(res, "remoteHash") <- NULL
-      second <- .dlDigest(destFile, expected$algorithm)
-      if (identical(second, first) && !identical(second, tolower(expected$hash))) {
-        messagePreProcess("The ETag the server gives for ", url, " is not a content hash; ",
-                          "the file is the same on a second download, so it is kept",
+  if (!is.null(expected))
+    tryCatch(
+      .dlVerifyHash(expected, url, destinationPath, destFile, bn, wasRemapped, verbose),
+      error = function(e) {
+        if (inherits(e, "reproducibleHashMismatch")) stop(e)
+        messagePreProcess("The download of ", url, " could not be checked against the hash the ",
+                          "server gives for it (", conditionMessage(e), "); it is kept",
                           verbose = verbose)
-      } else if (!identical(second, tolower(expected$hash))) {
-        unlink(destFile)
-        stop("The file downloaded from ", url, " does not match the ", expected$algorithm,
-             " the server gives for it, and ", .txtHashMismatch, ". Expected ", expected$hash,
-             ", got ", first, " and ", second, ".", call. = FALSE)
-      }
-    }
-  }
+      })
   res
+}
+
+## Check `destFile`, just downloaded from `url`, against `expected` (list(algorithm, hash)). A
+## mismatch is fetched once more, to another name, so the first copy stays if that fails. A
+## server's hex ETag is not always a content hash (Gitea, GitLab and Hugging Face give a git blob
+## hash), so a second copy equal to the first is accepted; only two different copies, neither
+## matching its ETag, stop with an error of class `reproducibleHashMismatch`. A path with no answer
+## to hash (a resumed or ranged download) is not checked. The check never fails a download
+## otherwise: dlGeneric() catches any other error from it.
+.dlVerifyHash <- function(expected, url, destinationPath, destFile, bn, wasRemapped, verbose) {
+  first <- .dlDigest(destFile, expected$algorithm)
+  if (identical(first, tolower(expected$hash))) return(invisible())
+  messagePreProcess("The download of ", url, " does not match the ", expected$algorithm,
+                    " the server gives for it; downloading it again", verbose = verbose)
+  destFile2 <- file.path(destinationPath, paste0(".again.", bn))
+  on.exit(unlink(destFile2), add = TRUE)
+  again <- tryCatch(.dlGenericFetch(url, destinationPath, destFile2, bn, wasRemapped, verbose),
+                    error = function(e) e)
+  if (inherits(again, "error")) {
+    messagePreProcess("The second download of ", url, " failed (", conditionMessage(again),
+                      "); the first is kept", verbose = verbose)
+    return(invisible())
+  }
+  ## the second copy is checked against its own answer; the first one's when it gave none
+  h2 <- attr(again, "remoteHash")
+  if (is.null(h2)) h2 <- expected
+  second <- .dlDigest(destFile2, h2$algorithm)
+  if (identical(second, tolower(h2$hash))) {
+    .renameOver(destFile2, destFile)
+  } else if (identical(second, first)) {
+    messagePreProcess("The ETag the server gives for ", url, " is not a content hash; ",
+                      "the file is the same on a second download, so it is kept",
+                      verbose = verbose)
+  } else {
+    unlink(destFile)
+    stop(structure(class = c("reproducibleHashMismatch", "error", "condition"), list(
+      message = paste0("The file downloaded from ", url, " does not match the ", expected$algorithm,
+                       " the server gives for it, and ", .txtHashMismatch, ". Expected ",
+                       expected$hash, ", got ", first, " and ", second, "."),
+      call = NULL)))
+  }
+  invisible()
 }
 
 ## One attempt at the download of `url` to `destFile`; see dlGeneric().
@@ -1598,7 +1625,7 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
         })
         if (!.renameOver(partFile, destFile))
           stop("Download of ", url, " could not be moved into place at ", destFile, call. = FALSE)
-        respHash <- .dlResponseHash(resp, url)
+        respHash <- tryCatch(.dlResponseHash(resp, url), error = function(e) NULL)
         needDwnFl <- FALSE
         break
       }
@@ -1633,7 +1660,9 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
       !is.null(h[["x-amz-server-side-encryption-customer-algorithm"]]) ||
       isTRUE(grepl("kms", h[["x-amz-server-side-encryption"]])))
     return(NULL)
-  hash <- gsub('^"|"$', "", h[["etag"]])
+  etag <- h[["etag"]]
+  if (length(etag) != 1L || is.na(etag) || !nzchar(etag)) return(NULL)
+  hash <- gsub('^"|"$', "", etag)
   algo <- .classifyRemoteHashAlgo(hash)
   if (identical(algo, "etag-opaque")) return(NULL)
   list(algorithm = algo, hash = hash)

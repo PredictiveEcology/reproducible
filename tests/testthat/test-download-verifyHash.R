@@ -137,3 +137,43 @@ test_that("the hash comes from the GET: no extra HEAD, no saved answer, two GETs
     "does not match the md5")
   expect_identical(sum(grepl("^GET", readLines(srv2$requests))), 2L)
 })
+
+test_that("a server that sends no ETag is downloaded from, unchecked", {
+  skip_if_not_installed("httr2")
+  testInit()
+  b <- charToRaw("a file from a server with no ETag\n")
+  td <- tempdir2(rndstr(1, 6))
+  srv <- startTestHttpServer(b, name = "noetag.txt", etag = NULL)
+  on.exit(srv$stop(), add = TRUE)
+  expect_no_error(suppressMessages(
+    prepInputs(url = srv$url, destinationPath = td, fun = NA, verbose = 1)))
+  expect_identical(readBin(file.path(td, "noetag.txt"), "raw", 100L), b)
+  expect_identical(.classifyRemoteHashAlgo(NULL), "etag-opaque")
+  expect_identical(.classifyRemoteHashAlgo(character()), "etag-opaque")
+})
+
+test_that("a failed second download keeps the first; an error in the check does not fail the download", {
+  skip_if_not_installed("httr2")
+  testInit()
+  b <- charToRaw("hello world, a file of some bytes\n")
+  srv <- startTestHttpServer(b, name = "k.txt", etag = md5Etag(b), corruptFirst = 1L)
+  on.exit(srv$stop(), add = TRUE)
+  realFetch <- .dlGenericFetch
+  n <- 0L
+  td <- tempdir2(rndstr(1, 6))
+  testthat::with_mocked_bindings(
+    .dlGenericFetch = function(...) {
+      n <<- n + 1L
+      if (n == 2L) stop("connection reset")
+      realFetch(...)
+    },
+    expect_no_error(suppressMessages(dlGeneric(srv$url, td, verbose = 1))))
+  expect_true(file.exists(file.path(td, "k.txt")))
+  expect_identical(list.files(td, all.files = TRUE, no.. = TRUE), "k.txt")
+  # an error inside the check itself is not an error of the download
+  td2 <- tempdir2(rndstr(1, 6))
+  testthat::with_mocked_bindings(
+    .dlDigest = function(...) stop("digest broke"),
+    expect_no_error(suppressMessages(dlGeneric(srv$url, td2, verbose = 1))))
+  expect_true(file.exists(file.path(td2, "k.txt")))
+})
