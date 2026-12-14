@@ -6,6 +6,8 @@
 
 ## Bug fixes
 
+* A download no longer saves a host's "not found" page as a sidecar file. Looking for a raster's or shapefile's companions beside its url (`.aux.xml`, `.msk`, `.prj`, ...), a status below 400 counted as found, and NFIS answers every missing file with a redirect to an HTML "File Not Found" page that answers 200, so that page was saved under each of those names. An HTML answer now counts as missing unless an HTML file was asked for. An archive url is no longer searched for the companions of a file inside it: they come out of the archive.
+
 * A download that gets HTTP 408, 500, 502 or 504 is retried, as it already was for 429, 503 and 618. A one-off 408 from a data host had stopped a long run.
 
 * A COG read (`prepInputs()` with `to`, `cropTo` or `maskTo` on a `.tif` URL) now sends GDAL the user agent the user set in `reproducible.useragent`, as downloads already do. NRCan's download host answers 403 to a range request without a browser user agent, so the windowed read failed and `prepInputs()` downloaded the whole file (3.4 GB for one SCANFI v3 land-cover year). The package default is not sent.

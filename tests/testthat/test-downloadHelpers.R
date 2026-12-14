@@ -310,6 +310,46 @@ test_that(".remoteSiblings never returns an archive as a companion of a plain fi
   expect_setequal(names(sibs), c("rasterTest.tfw", "rasterTest.tif.aux.xml"))
 })
 
+test_that(".remoteSiblings does not look beside an archive for the files inside it", {
+  testInit()
+  skip_if_not_installed("curl"); skip_if_not_installed("httr2")
+  ## A host that will not list its directory and answers every name it is asked
+  ## for, as NFIS does with its "File Not Found" page. Beside a plain file url
+  ## every candidate comes back. Beside an archive url whose target is inside
+  ## it, none may: the target's companions come out of the archive.
+  testthat::local_mocked_bindings(
+    .readUrlLines = function(...) stop("not listable"),
+    .urlHeadOK = function(url) TRUE,
+    .package = "reproducible"
+  )
+  withr::local_options(reproducible.sidecarCandidates = list(append = ".aux.xml", replace = ".prj"))
+  plain <- .remoteSiblings("https://example.invalid/d/x.tif", "x.tif", "similar", verbose = -1)
+  expect_setequal(names(plain), c("x.tif.aux.xml", "x.prj"))
+  expect_length(.remoteSiblings("https://example.invalid/d/x.zip", "x.tif", "similar",
+                                verbose = -1), 0L)
+  expect_length(.remoteSiblings("https://example.invalid/d/x.zip?dl=1", "x.tif", "similar",
+                                verbose = -1), 0L)
+})
+
+test_that(".urlHeadOK counts an HTML page as missing unless an HTML file was asked for", {
+  testInit()
+  skip_if_not_installed("httr2", "1.1.0")
+  ## NFIS answers a missing file with a 302 to an HTML "File Not Found" page
+  ## that answers 200. httr2 follows the redirect, so a HEAD sees 200 text/html.
+  answer <- function(status, type) {
+    function(req) httr2::response(status_code = status, url = req$url, method = "HEAD",
+                                  headers = paste0("Content-Type: ", type))
+  }
+  httr2::local_mocked_responses(answer(200L, "text/html; charset=UTF-8"))
+  expect_false(.urlHeadOK("https://example.invalid/d/x.tif.aux.xml"))
+  expect_false(.urlHeadOK("https://example.invalid/d/x.prj"))
+  expect_true(.urlHeadOK("https://example.invalid/d/index.html"))
+  httr2::local_mocked_responses(answer(200L, "application/xml"))
+  expect_true(.urlHeadOK("https://example.invalid/d/x.tif.aux.xml"))
+  httr2::local_mocked_responses(answer(404L, "text/plain"))
+  expect_false(.urlHeadOK("https://example.invalid/d/x.prj"))
+})
+
 test_that(".remoteSiblings finds the sidecars beside a file url", {
   skip_on_cran()
   skip_if_not_installed("curl")

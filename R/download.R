@@ -2355,13 +2355,22 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 
 # Does this url exist? A HEAD costs no body, and unlike `urlExists()` (which
 # reads a line of the response) it is safe on binary sidecars such as `.ovr`.
+# A status below 400 is not enough: some hosts answer a missing file with a
+# redirect to an HTML "not found" page that itself answers 200 (NFIS sends every
+# missing file to nfis.org/notfound_bi.html). An HTML answer for a name that is
+# not an HTML file is such a page, not the file asked for.
 .urlHeadOK <- function(url) {
   isTRUE(tryCatch({
     resp <- httr2::request(url) |>
       httr2::req_method("HEAD") |>
       httr2::req_error(is_error = function(resp) FALSE) |>
       httr2::req_perform()
-    httr2::resp_status(resp) < 400L
+    ok <- httr2::resp_status(resp) < 400L
+    if (ok && !tolower(fileExt(sub("[?#].*$", "", url))) %in% c("htm", "html")) {
+      type <- httr2::resp_header(resp, "content-type", default = "")
+      ok <- !grepl("^[[:space:]]*text/html", tolower(type))
+    }
+    ok
   }, error = function(e) FALSE))
 }
 
@@ -2448,6 +2457,13 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   }
   stem <- filePathSansExt(base)
   if (!nzchar(stem)) return(none)
+  # The url is an archive and the target is a file inside it: the target's
+  #   companions come out of the archive too, which is what "similar" already
+  #   means for an archive. Asking the server for them beside the archive asks
+  #   for files it never had, and a host that answers a missing file with a
+  #   "not found" page then has that page saved as the target's sidecars.
+  urlFile <- basename2(sub("[?#].*$", "", url))
+  if (!is.null(.isArchive(urlFile)) && !identical(urlFile, base)) return(none)
   parent <- sub("[^/]+$", "", url)
   if (!nzchar(parent) || identical(parent, url)) return(none)
   # Nothing to look for, so do not spend a request looking. This is a deny-list
