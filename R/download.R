@@ -1446,10 +1446,12 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 ## otherwise: dlGeneric() catches any other error from it.
 .dlVerifyHash <- function(expected, url, destinationPath, destFile, bn, wasRemapped, verbose) {
   first <- .dlDigest(destFile, expected$algorithm)
-  if (identical(first, tolower(expected$hash))) return(invisible())
+  ## no digest (the file is gone, or unreadable): nothing to compare, so nothing to decide
+  if (is.na(first) || identical(first, tolower(expected$hash))) return(invisible())
   messagePreProcess("The download of ", url, " does not match the ", expected$algorithm,
                     " the server gives for it; downloading it again", verbose = verbose)
-  destFile2 <- file.path(destinationPath, paste0(".again.", bn))
+  ## a name of its own: other processes may be downloading `url` into this folder as well
+  destFile2 <- tempfile(pattern = paste0(".again.", bn, "."), tmpdir = destinationPath)
   on.exit(unlink(destFile2), add = TRUE)
   again <- tryCatch(.dlGenericFetch(url, destinationPath, destFile2, bn, wasRemapped, verbose),
                     error = function(e) e)
@@ -1462,6 +1464,11 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   h2 <- attr(again, "remoteHash")
   if (is.null(h2)) h2 <- expected
   second <- .dlDigest(destFile2, h2$algorithm)
+  if (is.na(second)) {
+    messagePreProcess("The second download of ", url, " could not be read; the first is kept",
+                      verbose = verbose)
+    return(invisible())
+  }
   if (identical(second, tolower(h2$hash))) {
     .renameOver(destFile2, destFile)
   } else if (identical(second, first)) {
@@ -1469,7 +1476,8 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
                       "the file is the same on a second download, so it is kept",
                       verbose = verbose)
   } else {
-    unlink(destFile)
+    ## only the copy this call examined: another process may have put a good one in its place
+    if (identical(.dlDigest(destFile, expected$algorithm), first)) unlink(destFile)
     stop(structure(class = c("reproducibleHashMismatch", "error", "condition"), list(
       message = paste0("The file downloaded from ", url, " does not match the ", expected$algorithm,
                        " the server gives for it, and ", .txtHashMismatch, ". Expected ",

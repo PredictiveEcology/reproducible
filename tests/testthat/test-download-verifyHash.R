@@ -152,7 +152,7 @@ test_that("a server that sends no ETag is downloaded from, unchecked", {
   expect_identical(.classifyRemoteHashAlgo(character()), "etag-opaque")
 })
 
-test_that("a failed second download keeps the first; an error in the check does not fail the download", {
+test_that("a failed second download keeps the first; an error in the check is not the download's", {
   skip_if_not_installed("httr2")
   testInit()
   b <- charToRaw("hello world, a file of some bytes\n")
@@ -176,4 +176,29 @@ test_that("a failed second download keeps the first; an error in the check does 
     .dlDigest = function(...) stop("digest broke"),
     expect_no_error(suppressMessages(dlGeneric(srv$url, td2, verbose = 1))))
   expect_true(file.exists(file.path(td2, "k.txt")))
+})
+
+test_that("a digest that cannot be made keeps the download and does not fetch again", {
+  skip_if_not_installed("httr2")
+  testInit()
+  b <- charToRaw("hello world, a file of some bytes\n")
+  srv <- startTestHttpServer(b, name = "d.txt", etag = md5Etag(b), corruptFirst = 1L)
+  on.exit(srv$stop(), add = TRUE)
+  ## the first digest fails: no refetch
+  td <- tempdir2(rndstr(1, 6))
+  testthat::with_mocked_bindings(
+    .dlDigest = function(...) NA_character_,
+    expect_no_error(suppressMessages(dlGeneric(srv$url, td, verbose = 1))))
+  expect_true(file.exists(file.path(td, "d.txt")))
+  expect_identical(sum(grepl("^GET", readLines(srv$requests))), 1L)
+  ## the second digest fails: the first copy stays, nothing is left beside it
+  srv2 <- startTestHttpServer(b, name = "e.txt", etag = md5Etag(b), corruptFirst = 1L)
+  on.exit(srv2$stop(), add = TRUE)
+  td2 <- tempdir2(rndstr(1, 6))
+  realDigest <- .dlDigest
+  n <- 0L
+  testthat::with_mocked_bindings(
+    .dlDigest = function(...) { n <<- n + 1L; if (n == 1L) realDigest(...) else NA_character_ },
+    expect_no_error(suppressMessages(dlGeneric(srv2$url, td2, verbose = 1))))
+  expect_identical(list.files(td2, all.files = TRUE, no.. = TRUE), "e.txt")
 })

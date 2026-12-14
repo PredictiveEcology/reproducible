@@ -7,8 +7,9 @@
 ## function that stops the server.
 ## The first `expiredFirst` GETs are answered `transientStatus` (default `618 jwt:expired`, as
 ## GitHub does when a signed release-asset redirect has expired; 408 is a request timeout).
-## `etag = NULL` sends no ETag. `extraHeaders` (e.g. "Content-Encoding: gzip") are added to every answer.
-## The first `corruptFirst` GETs send a body of the right length with its first byte changed (differently each time).
+## `etag = NULL` sends no ETag. `extraHeaders` (e.g. "Content-Encoding: gzip") are added to every
+## answer. The first `corruptFirst` GETs send a body of the right length with its first byte
+## changed (differently each time).
 ## With `cutAt > 0`, every GET sends at most `cutAt` bytes of its body, waits a second (so the
 ## client has read them) and closes the connection, as a server that ends each transfer at a
 ## fixed byte count. `ranges = "honour"` advertises
