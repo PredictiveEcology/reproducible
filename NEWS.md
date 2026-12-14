@@ -2,6 +2,8 @@
 
 ## Bug fixes
 
+* A CacheGeo ledger with a second geometry column (e.g. a core polygon kept beside the footprint) no longer swaps its geometry. The ledger was saved as a plain data.frame, so on reading the first geometry column became the geometry; the next `CacheGeoWrite()` then replaced each row's polygon with that column and dropped it. Ledgers are now saved as `sf` objects, and ledgers saved before are read with the geometry their `sf_column` names. A ledger's file changes format at its next write, so that write uploads it once even when no row changed.
+
 * A COG read (`prepInputs()` with `to`, `cropTo` or `maskTo` on a `.tif` URL) now sends GDAL the user agent the user set in `reproducible.useragent`, as downloads already do. NRCan's download host answers 403 to a range request without a browser user agent, so the windowed read failed and `prepInputs()` downloaded the whole file (3.4 GB for one SCANFI v3 land-cover year). The package default is not sent.
 
 * With `options(reproducible.useCache = FALSE)`, `Cache(fn)` (a function given with no arguments, e.g. `Cache(pkg::fn)`) returned the function instead of calling it, as `Cache()` does when caching is on. `prepInputs()` then could not read any archive over 2 GB, failing with "cannot coerce type 'closure' to vector of type 'character'" (#713). The message when neither `7z` nor `unrar` is found no longer calls every archive a 'rar' archive, and says `7z` is needed for any archive over 2 GB.
