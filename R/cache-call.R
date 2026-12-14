@@ -46,8 +46,8 @@ convertCallToCommonFormat <- function(call, usesDots, isSquiggly, .callingEnv) {
       } else {
         if (isDollarOnlySqBr(func_call)) {
           func <- eval(func_call, envir = .callingEnv)  # No package prefix
-          if (usesDots)
-            func_call <- as.call(append(list(func), as.list(call[-(1:2)])))
+          ## Cache(lst$fn): without dots the call is fn(), not lst$fn read as fn(lst, fn)
+          func_call <- if (usesDots) as.call(append(list(func), as.list(call[-(1:2)]))) else as.call(list(func))
         } else {
           # It is a complete call e.g., FUN = rnorm(1)
           func <- func_call[[1]]  # No package prefix
@@ -1102,7 +1102,9 @@ evalTheFun <- function(FUNcaptured, isCapturedFUN, matchedCall, envir = parent.f
   withCallingHandlers(
     {
       out <- eval(FUNcaptured, envir = envir)
-      if (is.function(out)) { # if is wasn't "captured", then it is just a function, so now use it on the ...
+      ## Call a function only when one was named (Cache(fn), Cache(pkg::fn), Cache(lst$fn)) or given
+      ## arguments. Cache(makeFn()) is the value of makeFn(), even when that value is a function.
+      if (is.function(out) && (.isFunctionName(FUNcaptured) || ...length() > 0)) {
         out <- out(...)
       }
     },

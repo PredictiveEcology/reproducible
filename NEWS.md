@@ -12,6 +12,8 @@
 
 * With `options(reproducible.useCache = FALSE)`, `Cache(fn)` (a function given with no arguments, e.g. `Cache(pkg::fn)`) returned the function instead of calling it, as `Cache()` does when caching is on. `prepInputs()` then could not read any archive over 2 GB, failing with "cannot coerce type 'closure' to vector of type 'character'" (#713). The message when neither `7z` nor `unrar` is found no longer calls every archive a 'rar' archive, and says `7z` is needed for any archive over 2 GB.
 
+* `Cache(makeFn())`, where `makeFn()` returns a function, now returns that function, as it already did with `useCache = FALSE`. With caching on it called the function and cached what it returned. `Cache(lst$fn)` and `Cache(lst[["fn"]])` now call `fn()`, as `Cache(fn)` and `Cache(pkg::fn)` do. With caching on they failed with "unused arguments (lst, fn)"; with `useCache = FALSE` they returned the function.
+
 # reproducible 3.3.0
 
 ## New features
