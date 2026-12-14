@@ -183,6 +183,9 @@ downloadFile <- function(archive, targetFile, neededFiles,
           # retrying a browser check cannot succeed; go straight to the manual-download advice
           if (any(grepl(.txtBrowserChallenge, downloadResults, fixed = TRUE)))
             failed <- max(failed, numTries)
+          # two downloads that differ will not agree on a third
+          if (any(grepl(.txtHashMismatch, downloadResults, fixed = TRUE)))
+            failed <- max(failed, numTries)
 
           downloadResults <- dlErrorHandling(failed, downloadResults, warns, messOrig, numTries, url,
                                              fileToDownload, destinationPath, targetFile, checksumFile,
@@ -1419,19 +1422,31 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 
   res <- .dlGenericFetch(url, destinationPath, destFile, bn, wasRemapped, verbose)
   ## The bytes just written are the bytes at `url`: the one place they can be checked against what
-  ## the server says they are. A mismatch is fetched once more; a second one stops.
-  expected <- .dlRemoteHash(url)
-  if (!is.null(expected) && !.dlHashMatches(destFile, expected)) {
-    messagePreProcess("The download of ", url, " does not match the ", expected$algorithm,
-                      " the server gives for it; downloading it again", verbose = verbose)
-    unlink(destFile)
-    res <- .dlGenericFetch(url, destinationPath, destFile, bn, wasRemapped, verbose)
-    if (!.dlHashMatches(destFile, expected)) {
-      actual <- .digest(destFile, algo = expected$algorithm, quickCheck = FALSE)
+  ## the server's answer to this GET says they are (a path with no answer, e.g. a resumed or
+  ## ranged download, is not checked). A mismatch is fetched once more. A server's hex ETag is
+  ## not always a content hash (Gitea, GitLab and Hugging Face give a git blob hash), so a second
+  ## download that is the same as the first is accepted; only two different ones stop.
+  expected <- attr(res, "remoteHash")
+  attr(res, "remoteHash") <- NULL
+  if (!is.null(expected)) {
+    first <- .dlDigest(destFile, expected$algorithm)
+    if (!identical(first, tolower(expected$hash))) {
+      messagePreProcess("The download of ", url, " does not match the ", expected$algorithm,
+                        " the server gives for it; downloading it again", verbose = verbose)
       unlink(destFile)
-      stop("The file downloaded from ", url, " does not match the ", expected$algorithm,
-           " the server gives for it, after two downloads. Expected ", expected$hash,
-           ", got ", actual, ".", call. = FALSE)
+      res <- .dlGenericFetch(url, destinationPath, destFile, bn, wasRemapped, verbose)
+      attr(res, "remoteHash") <- NULL
+      second <- .dlDigest(destFile, expected$algorithm)
+      if (identical(second, first) && !identical(second, tolower(expected$hash))) {
+        messagePreProcess("The ETag the server gives for ", url, " is not a content hash; ",
+                          "the file is the same on a second download, so it is kept",
+                          verbose = verbose)
+      } else if (!identical(second, tolower(expected$hash))) {
+        unlink(destFile)
+        stop("The file downloaded from ", url, " does not match the ", expected$algorithm,
+             " the server gives for it, and ", .txtHashMismatch, ". Expected ", expected$hash,
+             ", got ", first, " and ", second, ".", call. = FALSE)
+      }
     }
   }
   res
@@ -1471,6 +1486,7 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 
   messagePreProcess("Downloading ", url, " ...", verbose = verbose)
 
+  respHash <- NULL # the hash the server gives in its answer, when there is one
   needDwnFl <- TRUE # this will try download.file if no httr2 or httr2 fails
   ## The body goes to a temporary name beside `destFile` and is renamed onto it only once it is
   ## known to be complete. Written straight to `destFile`, an attempt that died part-way left a
@@ -1582,6 +1598,7 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
         })
         if (!.renameOver(partFile, destFile))
           stop("Download of ", url, " could not be moved into place at ", destFile, call. = FALSE)
+        respHash <- .dlResponseHash(resp, url)
         needDwnFl <- FALSE
         break
       }
@@ -1601,27 +1618,30 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
     }
   }
 
-  list(destFile = destFile)
+  structure(list(destFile = destFile), remoteHash = respHash)
 }
 
-## The content hash the server gives for a plain-http `url` (list(algorithm, hash)), or NULL when
-## there is none to check against: not http(s), a Google Drive url, an opaque ETag, or a server
-## whose ETag is not the md5 of the bytes received (an encoded body, which curl decodes;
-## server-side encryption, whose ETag is not a content digest).
-.dlRemoteHash <- function(url) {
-  if (!grepl("^https?://", url) || isGoogleDriveURL(url) || isGoogleID(url)) return(NULL)
-  meta <- tryCatch(getRemoteMetadata(url = url), error = function(e) NULL)
-  if (is.null(meta) || !isTRUE(meta$etagIsContentHash) ||
-      !(meta$remoteAlgorithm %in% c("md5", "sha1", "sha256")) || !isTRUE(nzchar(meta$remoteHash)))
+## The content hash the server's answer to a GET gives (list(algorithm, hash)), or NULL when there
+## is none to check against: a Google url, an opaque ETag, or an ETag that is not the md5 of the
+## bytes received (an encoded body, which curl decodes; server-side encryption).
+.dlResponseHash <- function(resp, url) {
+  if (!grepl("^https?://", url) || isGoogleDriveURL(url) || isGoogleID(url) ||
+      isGoogleDownloadURL(url)) return(NULL)
+  h <- httr2::resp_headers(resp)
+  enc <- h[["content-encoding"]]
+  if ((!is.null(enc) && !identical(tolower(enc), "identity")) ||
+      !is.null(h[["x-amz-server-side-encryption-customer-algorithm"]]) ||
+      isTRUE(grepl("kms", h[["x-amz-server-side-encryption"]])))
     return(NULL)
-  list(algorithm = meta$remoteAlgorithm, hash = meta$remoteHash)
+  hash <- gsub('^"|"$', "", h[["etag"]])
+  algo <- .classifyRemoteHashAlgo(hash)
+  if (identical(algo, "etag-opaque")) return(NULL)
+  list(algorithm = algo, hash = hash)
 }
 
-.dlHashMatches <- function(file, expected) {
-  got <- tryCatch(.digest(file, algo = expected$algorithm, quickCheck = FALSE),
-                  error = function(e) NA_character_)
-  isTRUE(tolower(got) == tolower(expected$hash))
-}
+.dlDigest <- function(file, algo)
+  tolower(tryCatch(.digest(file, algo = algo, quickCheck = FALSE),
+                   error = function(e) NA_character_))
 
 ## The user agent for try `i` of dlGeneric(). With the package default, only the first try sends it: some sites
 ## refuse it, so later tries go without. A user agent the user set is sent on every try: a site that needs it
@@ -3048,6 +3068,8 @@ dlErrorHandling <- function(failed, downloadResults, warns, messOrig, numTries, 
     }
     messCause <- if (any(grepl(.txtBrowserChallenge, c(downloadResults, messOrig), fixed = TRUE))) {
       paste0(.txtBrowserChallenge, "\n")
+    } else if (any(grepl(.txtHashMismatch, c(downloadResults, messOrig), fixed = TRUE))) {
+      "The file did not match the hash the server gives for it, twice.\n"
     } else {
       "This may be a permissions issue. Please check the url and permissions are correct.\n"
     }

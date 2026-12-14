@@ -8,7 +8,7 @@
 ## The first `expiredFirst` GETs are answered `transientStatus` (default `618 jwt:expired`, as
 ## GitHub does when a signed release-asset redirect has expired; 408 is a request timeout).
 ## `extraHeaders` (e.g. "Content-Encoding: gzip") are added to every answer.
-## The first `corruptFirst` GETs send a body of the right length with its first byte changed.
+## The first `corruptFirst` GETs send a body of the right length with its first byte changed (differently each time).
 ## With `cutAt > 0`, every GET sends at most `cutAt` bytes of its body, waits a second (so the
 ## client has read them) and closes the connection, as a server that ends each transfer at a
 ## fixed byte count. `ranges = "honour"` advertises
@@ -82,7 +82,7 @@ startTestHttpServer <- function(body, name = "file.bin", dropFirst = 0L, expired
     '  if (identical(parts[1], "GET")) {',
     '    gets <- gets + 1L',
     sprintf('    if (gets <= %dL) slice <- slice[seq_len(length(body) %%/%% 3)]', as.integer(dropFirst)),
-    sprintf('    if (gets <= %dL) slice[1] <- as.raw(bitwXor(as.integer(slice[1]), 255L))',
+    sprintf('    if (gets <= %dL) slice[1] <- as.raw(bitwXor(as.integer(slice[1]), gets))',
             as.integer(corruptFirst)),
     sprintf('    cut <- %s > 0 && length(slice) > %s', format(cutAt, scientific = FALSE),
             format(cutAt, scientific = FALSE)),

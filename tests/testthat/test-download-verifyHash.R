@@ -97,3 +97,43 @@ test_that("a gzip-encoded body is not checked against the ETag (md5 of the store
   expect_identical(readBin(file.path(td, "enc.txt"), "raw", 100L), b)
   expect_identical(sum(grepl("^GET", readLines(srv$requests))), 1L)
 })
+
+test_that("an ETag that is hex but not a content hash does not stop the download", {
+  skip_if_not_installed("httr2")
+  testInit()
+  b <- charToRaw("a config file, as GitLab or Hugging Face serve it\n")
+  td <- tempdir2(rndstr(1, 6))
+  ## a git blob sha1, as Gitea and Hugging Face give: 40 hex, not the sha1 of the body
+  srv <- startTestHttpServer(b, name = "cfg.json",
+                             etag = paste0('"', strrep("ab", 20), '"'))
+  on.exit(srv$stop(), add = TRUE)
+  expect_no_error(suppressMessages(
+    prepInputs(url = srv$url, destinationPath = td, fun = NA, verbose = 1)))
+  expect_identical(readBin(file.path(td, "cfg.json"), "raw", 100L), b)
+})
+
+test_that("the hash comes from the GET: no extra HEAD, no saved answer, two GETs for a bad one", {
+  skip_if_not_installed("httr2")
+  testInit()
+  b <- charToRaw("hello world, a file of some bytes\n")
+  td <- tempdir2(rndstr(1, 6))
+  srv <- startTestHttpServer(b, name = "n.txt", etag = md5Etag(b))
+  on.exit(srv$stop(), add = TRUE)
+  suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA, verbose = 1))
+  l <- readLines(srv$requests)
+  expect_identical(c(sum(grepl("^HEAD", l)), sum(grepl("^GET", l))), c(1L, 1L))
+
+  # the saved answer of an earlier HEAD is not what the new bytes are checked against
+  td2 <- tempdir2(rndstr(1, 6))
+  testthat::with_mocked_bindings(
+    .httpHeadMetadata = function(url) stop("Timeout was reached"),
+    expect_no_error(suppressMessages(dlGeneric(srv$url, td2, verbose = 1))))
+  expect_true(file.exists(file.path(td2, "n.txt")))
+
+  srv2 <- startTestHttpServer(b, name = "bad.txt", etag = md5Etag(b), corruptFirst = 99L)
+  on.exit(srv2$stop(), add = TRUE)
+  expect_error(suppressMessages(
+    prepInputs(url = srv2$url, destinationPath = tempdir2(rndstr(1, 6)), fun = NA, verbose = 1)),
+    "does not match the md5")
+  expect_identical(sum(grepl("^GET", readLines(srv2$requests))), 2L)
+})

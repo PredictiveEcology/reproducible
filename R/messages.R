@@ -651,6 +651,8 @@ paddDFInitial <- function(outMess, rows = 1:2, .spaceTmpChar, colour) {
   "The server requires a web browser (a Cloudflare browser check) and refuses ",
   "scripted downloads; this cannot be fixed from R.")
 
+.txtHashMismatch <- "two downloads of it gave different bytes"
+
 singularPlural <- function (singPlur, l, v) {
   if (!missing(l)) {
     out <- singPlur[(length(l) > 1) + 1]
