@@ -2689,29 +2689,39 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
 #' Remove what killed downloads left in `destinationPath`
 #'
 #' A download killed outright (SIGKILL, e.g. a Slurm time limit) never runs its `on.exit()`, so its
-#' `.reproducibleDownload_*` staging folder and the `.<name>.<random>.part` file in it stay for
-#' good; on a shared download folder they pile up. Removed here: those folders and `.part` files
-#' of that name, whose newest modification time (of the folder and everything in it) is older than
-#' `reproducible.stalePartHours`. Anything younger may belong to a download running now, anything
-#' with another name is not ours, and symlinks are left alone. A failure to delete is ignored.
+#' `.reproducibleDownload_*` staging folder, with the `.part` file in it, stays for good; on a
+#' shared download folder they pile up. Removed here: those folders (and only those; `.part` files
+#' are always inside one) whose newest modification time (of the folder and what is in it) is older
+#' than `reproducible.stalePartHours`. Anything younger may belong to a download running now,
+#' anything with another name is not ours, and symlinks are left alone. It never warns or stops.
 #' @param destinationPath The folder a download is about to start in.
-#' @param hours Age in hours; `NA` or a negative number turns the sweep off.
+#' @param hours Age in hours; `NA`, a negative number or a non-number turns the sweep off.
 #' @return `NULL`, invisibly.
 #' @keywords internal
 #' @noRd
 .sweepStaleDownloadParts <- function(destinationPath,
                                      hours = getOption("reproducible.stalePartHours", 24)) {
-  if (!isTRUE(hours >= 0) || !dir.exists(destinationPath)) return(invisible(NULL))
-  cutoff <- Sys.time() - hours * 3600
-  fs <- list.files(destinationPath, pattern = "^\\.reproducibleDownload_[^/]+$|^\\..+\\.part$",
-                   all.files = TRUE, full.names = TRUE, include.dirs = TRUE, no.. = TRUE)
-  fs <- fs[!nzchar(Sys.readlink(fs))]
-  for (f in fs) {
-    inside <- list.files(f, all.files = TRUE, full.names = TRUE, recursive = TRUE,
-                         include.dirs = TRUE, no.. = TRUE)
-    newest <- max(file.mtime(c(f, inside)), na.rm = TRUE)
-    if (isTRUE(newest < cutoff)) try(unlink(f, recursive = TRUE), silent = TRUE)
+  hours <- suppressWarnings(as.numeric(hours)[1])
+  if (!isTRUE(hours >= 0)) return(invisible(NULL))
+  ## newest mtime of `f` and of what is in it, not following symlinks
+  newestMtime <- function(f) {
+    m <- file.mtime(f)
+    if (dir.exists(f)) {
+      for (g in list.files(f, all.files = TRUE, full.names = TRUE, no.. = TRUE))
+        if (!nzchar(Sys.readlink(g))) m <- max(m, newestMtime(g), na.rm = TRUE) # links: ignored
+    }
+    m
   }
+  try(suppressWarnings({
+    cutoff <- Sys.time() - hours * 3600
+    ## `rndstr()` makes 8 characters of 0-9, a-z, A-Z
+    fs <- list.files(destinationPath, pattern = "^\\.reproducibleDownload_[0-9A-Za-z]{8}$",
+                     all.files = TRUE, full.names = TRUE, include.dirs = TRUE, no.. = TRUE)
+    for (f in fs[dir.exists(fs) & !nzchar(Sys.readlink(fs))]) {
+      newest <- newestMtime(f)
+      if (isTRUE(newest < cutoff)) unlink(f, recursive = TRUE)
+    }
+  }), silent = TRUE)
   invisible(NULL)
 }
 
