@@ -343,12 +343,12 @@ test_that("an upper-case hex ETag that is not the file's hash is recorded and tr
 
 test_that("the ETag record survives a file with no extension (renamed after the download)", {
   skip_if_not_installed("httr2")
-  skip_if_not_installed("zip")
   testInit()
   d <- tempdir2(rndstr(1, 6))
   writeLines("some text", file.path(d, "a.txt"))
   zipFile <- file.path(d, "a.zip")
-  zip::zip(zipFile, "a.txt", root = d)
+  skip_if(!nzchar(Sys.which("zip")), "no zip program")
+  withr::with_dir(d, suppressWarnings(utils::zip(zipFile, "a.txt", flags = "-q")))
   body <- readBin(zipFile, "raw", file.size(zipFile)) # no extension in the url: it is guessed
   srv <- startTestHttpServer(body, name = "noext", etag = paste0('"', strrep("a", 32), '"'))
   on.exit(srv$stop(), add = TRUE)
