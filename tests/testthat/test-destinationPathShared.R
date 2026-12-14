@@ -773,7 +773,8 @@ test_that("X1: shared folder on the same filesystem is used; destinationPaths ha
 })
 
 expectSharedSkipped <- function(shared, d1, d2, src) {
-  withr::local_options(list(reproducible.destinationPathShared = shared), .local_envir = parent.frame())
+  withr::local_options(list(reproducible.destinationPathShared = shared),
+                       .local_envir = parent.frame())
   res <- fetchTwice(shared, d1, d2, src)
   expect_length(res$warns, 2L)  # once per destinationPath, not once per call
   expect_match(res$warns[1], "not used for this destinationPath")
