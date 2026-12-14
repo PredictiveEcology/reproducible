@@ -202,3 +202,37 @@ test_that("a digest that cannot be made keeps the download and does not fetch ag
     expect_no_error(suppressMessages(dlGeneric(srv2$url, td2, verbose = 1))))
   expect_identical(list.files(td2, all.files = TRUE, no.. = TRUE), "e.txt")
 })
+
+## The sidecar says "these bytes have this md5", so it is written only for bytes that have it.
+test_that("a file whose ETag is not its md5 gets no md5 sidecar claim", {
+  skip_if_not_installed("httr2")
+  testInit()
+  body <- charToRaw("a file whose server ETag is not its md5\n")
+  wrong <- strrep("a", 32)
+  srv <- startTestHttpServer(body, name = "hash.txt", etag = paste0('"', wrong, '"'))
+  on.exit(srv$stop(), add = TRUE)
+  td <- tempdir2(rndstr(1, 6))
+  get <- function() suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+
+  get()
+  sidecar <- makeRemoteHashFile(srv$url, td, "hash.txt", "")
+  expect_false(file.exists(sidecar) && any(grepl("^md5:", readLines(sidecar))))
+  expect_false(file.exists(sidecar) && identical(.parseRemoteHashFile(sidecar)$hash, wrong))
+})
+
+test_that("a file that has the md5 the server gives gets the sidecar, and is not downloaded again", {
+  skip_if_not_installed("httr2")
+  testInit()
+  body <- charToRaw("a file whose server ETag is its md5\n")
+  md5 <- digest::digest(body, algo = "md5", serialize = FALSE)
+  srv <- startTestHttpServer(body, name = "hash.txt", etag = paste0('"', md5, '"'))
+  on.exit(srv$stop(), add = TRUE)
+  td <- tempdir2(rndstr(1, 6))
+  get <- function() suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+  get()
+  sidecar <- makeRemoteHashFile(srv$url, td, "hash.txt", "")
+  expect_true(paste0("md5:", md5) %in% readLines(sidecar))
+  n1 <- sum(grepl("^GET", readLines(srv$requests)))
+  get()
+  expect_identical(sum(grepl("^GET", readLines(srv$requests))), n1)
+})

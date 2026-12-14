@@ -1002,6 +1002,12 @@ pp_download <- function(ctx) {
         remoteSize <- suppressWarnings(as.numeric(meta$fileSize))[1L]
         localSize <- file.size(dlFile[[1L]])
         if (!is.na(remoteSize) && !isTRUE(remoteSize == localSize)) recHash <- NULL
+        ## A digest line says "these bytes have this digest", so it is written only for bytes
+        ## that were checked against it. A file kept after failing its ETag check (the ETag is not
+        ## a content hash), or one whose answer could not be checked (a resumed download), gets no
+        ## sidecar: a later run then digests the file itself instead of trusting a claim.
+        if (haveStrong && !is.null(recHash) &&
+            !identical(.dlDigest(dlFile[[1L]], strongAlgo), tolower(recHash))) recHash <- NULL
 
         if (!is.null(recHash) && isTRUE(nzchar(recHash))) {
           sidecar <- makeRemoteHashFile(ctx$url, ctx$destinationPath,
