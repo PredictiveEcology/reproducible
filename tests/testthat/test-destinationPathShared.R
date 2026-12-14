@@ -818,13 +818,15 @@ test_that("X5: probes from processes with the same seed do not collide", {
   skip_if_not_installed("parallel")
   testInit("digest")
   shared <- file.path(tmpdir, "shared")
-  dests <- file.path(tmpdir, paste0("d", 1:6))
+  dests <- file.path(tmpdir, paste0("d", 1:2))
   canHardLink <- getFromNamespace(".canHardLink", "reproducible")
   for (d in c(shared, dests)) dir.create(d)
+  start <- Sys.time() + 1
   res <- parallel::mclapply(seq_along(dests), function(i) {
     set.seed(42)
-    vapply(1:400, function(k) isTRUE(canHardLink(shared, dests[i])), logical(1))
-  }, mc.cores = 6)
+    while (Sys.time() < start) NULL  # begin together, so the probes interleave
+    vapply(1:3000, function(k) isTRUE(canHardLink(shared, dests[i])), logical(1))
+  }, mc.cores = 2)
   expect_true(all(unlist(res)))
 })
 
