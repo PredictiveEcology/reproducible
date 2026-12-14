@@ -257,3 +257,63 @@ test_that("a file that has the md5 the server gives gets the sidecar, and is not
   get()
   expect_identical(sum(grepl("^GET", readLines(srv$requests))), n1)
 })
+
+countDigests <- function(env = parent.frame()) {
+  n <- new.env()
+  n$n <- 0L
+  realDigest <- reproducible:::.digest
+  testthat::local_mocked_bindings(.digest = function(...) {
+    n$n <- n$n + 1L
+    realDigest(...)
+  }, .package = "reproducible", .env = env)
+  n
+}
+
+test_that("a file the remote has since changed (another size) gets no sidecar", {
+  skip_if_not_installed("httr2")
+  testInit()
+  body <- charToRaw("a file that changes on the server after the download\n")
+  md5 <- digest::digest(body, algo = "md5", serialize = FALSE)
+  srv <- startTestHttpServer(body, name = "hash.txt", etag = paste0('"', md5, '"'))
+  on.exit(srv$stop(), add = TRUE)
+  realMeta <- reproducible:::getRemoteMetadata
+  testthat::local_mocked_bindings(getRemoteMetadata = function(...) {
+    m <- realMeta(...)
+    m$fileSize <- as.numeric(m$fileSize) + 1
+    m
+  }, .package = "reproducible")
+  td <- tempdir2(rndstr(1, 6))
+  suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+  expect_false(file.exists(makeRemoteHashFile(srv$url, td, "hash.txt", "")))
+})
+
+test_that("a hash-like ETag that is not the file's hash costs no more digests than before", {
+  skip_if_not_installed("httr2")
+  testInit()
+  body <- charToRaw("a file whose server ETag is not its hash\n")
+  srv <- startTestHttpServer(body, name = "hash.txt", etag = paste0('"', strrep("a", 32), '"'))
+  on.exit(srv$stop(), add = TRUE)
+  n <- countDigests()
+  suppressMessages(prepInputs(url = srv$url, destinationPath = tempdir2(rndstr(1, 6)), fun = NA))
+  expect_lte(n$n, 6L) # origin/development: 6
+})
+
+test_that("a mismatch the download check did not see gets no sidecar, and the next call digests", {
+  skip_if_not_installed("httr2")
+  testInit()
+  body <- charToRaw("a file with a real md5 ETag, but other bytes on disk\n")
+  other <- charToRaw("some other bytes\n")
+  md5 <- digest::digest(other, algo = "md5", serialize = FALSE)
+  srv <- startTestHttpServer(body, name = "hash.txt", etag = paste0('"', md5, '"'))
+  on.exit(srv$stop(), add = TRUE)
+  ## as when the download check is skipped (a resumed download onto a stale part)
+  testthat::local_mocked_bindings(.dlVerifyHash = function(...) invisible(), .package = "reproducible")
+  td <- tempdir2(rndstr(1, 6))
+  get <- function() suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+  get()
+  expect_false(file.exists(makeRemoteHashFile(srv$url, td, "hash.txt", "")))
+  unlink(file.path(td, "CHECKSUMS.txt"))
+  n <- countDigests()
+  get()
+  expect_gt(n$n, 0L)
+})

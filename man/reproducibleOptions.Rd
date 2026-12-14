@@ -616,8 +616,8 @@ that a file it waits on was deleted, so it could hold a lock at the same time as
 Default: \code{24}. When a download starts in a folder, the \verb{.reproducibleDownload_*} staging
 folders (and the \code{.part} files in them) that killed downloads (e.g. a Slurm time limit)
 left in that folder are removed if nothing in them has changed for this many hours.
-Younger ones are kept, as a download running now may be writing them. \code{NA} turns it off; less than 1 is taken as 1, so a
-download that is only slow is not mistaken for a dead one.
+Younger ones are kept, as a download running now may be writing them. \code{NA} or a negative number turns it off; a number
+from 0 to 1 is taken as 1, so a download that is only slow is not mistaken for a dead one.
 A download that writes nothing for longer than this (e.g. a suspended job or a sleeping
 laptop) can lose its staging folder; it then fails with "could not be moved into place",
 and nothing is corrupted.

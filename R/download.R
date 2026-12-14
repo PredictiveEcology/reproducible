@@ -1477,6 +1477,7 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
     .renameOver(destFile2, destFile)
     .dlNoteVerified(destFile, h2$algorithm, second)
   } else if (identical(second, first)) {
+    .dlNoteVerified(destFile, expected$algorithm, first, kind = "twice", etag = expected$hash)
     messagePreProcess("The ETag the server gives for ", url, " is not a content hash; ",
                       "the file is the same on a second download, so it is kept",
                       verbose = verbose)
@@ -1685,22 +1686,26 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   tolower(tryCatch(.digest(file, algo = algo, quickCheck = FALSE),
                    error = function(e) NA_character_))
 
-## Files whose bytes were checked against the hash the server gave for them, by the file's size and
-## modification time (kept by a rename or hard link, so the file is found again where it is moved to).
-.dlNoteVerified <- function(file, algo, hash)
-  .pkgEnv[["dlVerified"]][[.dlFileKey(file)]] <- list(algorithm = algo, hash = tolower(hash))
+## What the download check found out about a file, kept for pp_download() (which clears it): by
+## the file's size, modification time and name, which a rename or hard link into the destination
+## keeps. `kind` is "verified" (the bytes have the hash the server gave) or "twice" (they do not, but
+## a second download of the url gave the same bytes, so the ETag is not a content hash; `etag` is it).
+.dlNoteVerified <- function(file, algo, hash, kind = "verified", etag = NULL)
+  .pkgEnv[["dlVerified"]][[.dlFileKey(file)]] <-
+    list(algorithm = algo, hash = tolower(hash), kind = kind, etag = etag)
 
 .dlFileKey <- function(file)
-  paste(file.size(file), format(as.numeric(file.mtime(file)), digits = 17), sep = "|")
+  paste(file.size(file), format(as.numeric(file.mtime(file)), digits = 17), basename(file),
+        sep = "|")
+
+.dlNote <- function(file) .pkgEnv[["dlVerified"]][[.dlFileKey(file)]]
 
 ## Do the bytes of `file` have `hash` (made with `algo`)? Known from the download check when it
-## was done; digested otherwise (a resumed download, Google Drive).
+## was done (its digest is not repeated); digested otherwise (a resumed download, Google Drive).
 .dlIsVerified <- function(file, algo, hash) {
-  known <- .pkgEnv[["dlVerified"]][[.dlFileKey(file)]]
-  if (!is.null(known)) {
-    .pkgEnv[["dlVerified"]][[.dlFileKey(file)]] <- NULL
-    if (identical(known, list(algorithm = algo, hash = tolower(hash)))) return(TRUE)
-  }
+  known <- .dlNote(file)
+  if (!is.null(known) && identical(known$algorithm, algo))
+    return(identical(known$hash, tolower(hash)))
   identical(.dlDigest(file, algo), tolower(hash))
 }
 

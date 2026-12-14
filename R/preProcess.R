@@ -986,6 +986,7 @@ pp_download <- function(ctx) {
   # via If-None-Match but proves nothing on its own.
   if (!isTRUE(ctx$skipDownload) && !is.null(ctx$url) &&
       !grepl("^file://", ctx$url)) {
+    on.exit(.pkgEnv[["dlVerified"]] <- NULL, add = TRUE) # the notes are for this call
     dlFile <- downloadFileResult$downloaded
     if (length(dlFile) && !is.na(dlFile[[1L]]) && file.exists(dlFile[[1L]])) {
       meta <- tryCatch(getRemoteMetadata(url = ctx$url), error = function(e) NULL)
@@ -1001,18 +1002,22 @@ pp_download <- function(ctx) {
         ## body shorter than its Content-Length; a mismatch here means the remote changed since.
         remoteSize <- suppressWarnings(as.numeric(meta$fileSize))[1L]
         localSize <- file.size(dlFile[[1L]])
-        if (!is.na(remoteSize) && !isTRUE(remoteSize == localSize)) recHash <- NULL
+        sizeOK <- is.na(remoteSize) || isTRUE(remoteSize == localSize)
         ## A digest line says "these bytes have this digest", so it is written only for bytes
-        ## that were checked against it. Otherwise (a file kept after failing its ETag check, as the
-        ## ETag of Gitea or Hugging Face is a git hash and not the file's; or a resumed download)
-        ## only the ETag is recorded, as for an opaque one: it makes no claim about the bytes, and
-        ## later calls revalidate it with the server rather than digest the file each time.
-        strongOK <- haveStrong && !is.null(recHash) &&
-          .dlIsVerified(dlFile[[1L]], strongAlgo, recHash)
+        ## that were checked against it. The one other record is the ETag alone (no claim about
+        ## the bytes, as for an opaque ETag), for a file the download check found identical on two
+        ## downloads though it does not have the hash the ETag looks like (Gitea, Hugging Face:
+        ## a git hash). Any other mismatch (a resumed download onto a stale part, a race) gets no
+        ## sidecar, so the next run digests the file and recovers.
+        strongOK <- sizeOK && haveStrong && .dlIsVerified(dlFile[[1L]], strongAlgo, meta$remoteHash)
         if (haveStrong && !strongOK) {
+          note <- .dlNote(dlFile[[1L]])
+          twice <- identical(note$kind, "twice") &&
+            identical(note$etag, tolower(gsub('^"|"$', "", meta$etag)))
           recAlgo <- "etag"
-          recHash <- meta$etag
+          recHash <- if (twice) meta$etag else NULL
         }
+        if (!sizeOK) recHash <- NULL
 
         if (!is.null(recHash) && isTRUE(nzchar(recHash))) {
           sidecar <- makeRemoteHashFile(ctx$url, ctx$destinationPath,
@@ -2706,7 +2711,7 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
 #' than `reproducible.stalePartHours`. Anything younger may belong to a download running now,
 #' anything with another name is not ours, and symlinks are left alone. It never warns or stops.
 #' @param destinationPath The folder a download is about to start in.
-#' @param hours Age in hours; `NA`, a negative number or a non-number turns the sweep off.
+#' @param hours Age in hours (at least 1); `NA`, negative or not a number turns the sweep off.
 #' @return `NULL`, invisibly.
 #' @keywords internal
 #' @noRd
