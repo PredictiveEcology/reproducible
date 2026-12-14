@@ -870,6 +870,7 @@ pp_remote_hash_check <- function(ctx) {
 # Phase 7: Download
 # ---------------------------------------------------------------------------
 pp_download <- function(ctx) {
+  on.exit(.pkgEnv[["dlVerified"]] <- NULL, add = TRUE) # notes of the download check: this call only
   # ------------------------------------------------------------------
   # Fast path: pp_remote_hash_check confirmed local file == remote.
   # Skip downloadFile() entirely; synthesise a minimal result so the
@@ -986,7 +987,6 @@ pp_download <- function(ctx) {
   # via If-None-Match but proves nothing on its own.
   if (!isTRUE(ctx$skipDownload) && !is.null(ctx$url) &&
       !grepl("^file://", ctx$url)) {
-    on.exit(.pkgEnv[["dlVerified"]] <- NULL, add = TRUE) # the notes are for this call
     dlFile <- downloadFileResult$downloaded
     if (length(dlFile) && !is.na(dlFile[[1L]]) && file.exists(dlFile[[1L]])) {
       meta <- tryCatch(getRemoteMetadata(url = ctx$url), error = function(e) NULL)
@@ -2346,6 +2346,7 @@ linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
         to = normPath(newFileWithExtension)
       )
     }
+    .dlCarryNote(downloadFileResult$downloaded, newFileWithExtension) # the note follows the file
     downloadFileResult$downloaded <- newFileWithExtension
   }
   downloadFileResult

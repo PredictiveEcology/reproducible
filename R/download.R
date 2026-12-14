@@ -1474,10 +1474,10 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
     return(invisible())
   }
   if (identical(second, tolower(h2$hash))) {
-    .renameOver(destFile2, destFile)
-    .dlNoteVerified(destFile, h2$algorithm, second)
+    if (.renameOver(destFile2, destFile)) .dlNoteVerified(destFile, h2$algorithm, second)
   } else if (identical(second, first)) {
-    .dlNoteVerified(destFile, expected$algorithm, first, kind = "twice", etag = expected$hash)
+    .dlNoteVerified(destFile, expected$algorithm, first, kind = "twice",
+                    etag = tolower(expected$hash))
     messagePreProcess("The ETag the server gives for ", url, " is not a content hash; ",
                       "the file is the same on a second download, so it is kept",
                       verbose = verbose)
@@ -1697,6 +1697,12 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 .dlFileKey <- function(file)
   paste(file.size(file), format(as.numeric(file.mtime(file)), digits = 17), basename(file),
         sep = "|")
+
+## Make the note of `from` the note of `to`, a file made from it (by a new name).
+.dlCarryNote <- function(from, to) {
+  note <- .dlNote(from)
+  if (!is.null(note) && file.exists(to)) .pkgEnv[["dlVerified"]][[.dlFileKey(to)]] <- note
+}
 
 .dlNote <- function(file) .pkgEnv[["dlVerified"]][[.dlFileKey(file)]]
 

@@ -317,3 +317,45 @@ test_that("a mismatch the download check did not see gets no sidecar, and the ne
   get()
   expect_gt(n$n, 0L)
 })
+
+## A git-hash ETag (not the file's hash): later calls must not download or digest again, however
+## the file reached its place: by the third call, it asks the server nothing.
+laterCallsAreQuiet <- function(etag, name = "f.bin", body = as.raw(sample(0:255, 2000, TRUE)),
+                               dropChecksums = TRUE) {
+  srv <- startTestHttpServer(body, name = name, etag = etag)
+  on.exit(srv$stop(), add = TRUE)
+  td <- tempdir2(rndstr(1, 6))
+  nReq <- function() sum(grepl("^(GET|HEAD)", readLines(srv$requests)))
+  get <- function() suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+  get()
+  get() # the second call may still look at the server once
+  n1 <- nReq()
+  if (dropChecksums) unlink(file.path(td, "CHECKSUMS.txt"))
+  get()
+  nReq() - n1
+}
+
+test_that("an upper-case hex ETag that is not the file's hash is recorded and trusted", {
+  skip_if_not_installed("httr2")
+  testInit()
+  expect_identical(laterCallsAreQuiet(paste0('"', strrep("A", 32), '"')), 0L)
+})
+
+test_that("the ETag record survives a file with no extension (renamed after the download)", {
+  skip_if_not_installed("httr2")
+  skip_if_not_installed("zip")
+  testInit()
+  d <- tempdir2(rndstr(1, 6))
+  writeLines("some text", file.path(d, "a.txt"))
+  zipFile <- file.path(d, "a.zip")
+  zip::zip(zipFile, "a.txt", root = d)
+  body <- readBin(zipFile, "raw", file.size(zipFile)) # no extension in the url: it is guessed
+  srv <- startTestHttpServer(body, name = "noext", etag = paste0('"', strrep("a", 32), '"'))
+  on.exit(srv$stop(), add = TRUE)
+  td <- tempdir2(rndstr(1, 6))
+  suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+  sidecar <- list.files(td, pattern = "\\.hash$", all.files = TRUE, full.names = TRUE)
+  expect_length(sidecar, 1L) # the file was renamed to noext.zip; the note went with it
+  expect_false(any(grepl("^(md5|sha1|sha256):", readLines(sidecar))))
+  expect_true(any(grepl("^etag:", readLines(sidecar))))
+})
