@@ -1003,11 +1003,16 @@ pp_download <- function(ctx) {
         localSize <- file.size(dlFile[[1L]])
         if (!is.na(remoteSize) && !isTRUE(remoteSize == localSize)) recHash <- NULL
         ## A digest line says "these bytes have this digest", so it is written only for bytes
-        ## that were checked against it. A file kept after failing its ETag check (the ETag is not
-        ## a content hash), or one whose answer could not be checked (a resumed download), gets no
-        ## sidecar: a later run then digests the file itself instead of trusting a claim.
-        if (haveStrong && !is.null(recHash) &&
-            !identical(.dlDigest(dlFile[[1L]], strongAlgo), tolower(recHash))) recHash <- NULL
+        ## that were checked against it. Otherwise (a file kept after failing its ETag check, as the
+        ## ETag of Gitea or Hugging Face is a git hash and not the file's; or a resumed download)
+        ## only the ETag is recorded, as for an opaque one: it makes no claim about the bytes, and
+        ## later calls revalidate it with the server rather than digest the file each time.
+        strongOK <- haveStrong && !is.null(recHash) &&
+          .dlIsVerified(dlFile[[1L]], strongAlgo, recHash)
+        if (haveStrong && !strongOK) {
+          recAlgo <- "etag"
+          recHash <- meta$etag
+        }
 
         if (!is.null(recHash) && isTRUE(nzchar(recHash))) {
           sidecar <- makeRemoteHashFile(ctx$url, ctx$destinationPath,
@@ -1016,7 +1021,7 @@ pp_download <- function(ctx) {
           if (file.exists(sidecar)) unlink(sidecar)
           makeRemoteHashFile(ctx$url, ctx$destinationPath, basename(dlFile[[1L]]),
                              recHash, algorithm = recAlgo, write = TRUE,
-                             etag = if (haveStrong) meta$etag else NULL, size = localSize)
+                             etag = if (strongOK) meta$etag else NULL, size = localSize)
         }
       }
     }
@@ -2707,8 +2712,6 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
 #' @noRd
 .sweepStaleDownloadParts <- function(destinationPath,
                                      hours = getOption("reproducible.stalePartHours", 24)) {
-  hours <- suppressWarnings(as.numeric(hours)[1])
-  if (!isTRUE(hours >= 0)) return(invisible(NULL))
   ## newest mtime of `f` and of what is in it, not following symlinks
   newestMtime <- function(f) {
     m <- file.mtime(f)
@@ -2719,13 +2722,17 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
     m
   }
   try(suppressWarnings({
-    cutoff <- Sys.time() - hours * 3600
-    ## `rndstr()` makes 8 characters of 0-9, a-z, A-Z
-    fs <- list.files(destinationPath, pattern = "^\\.reproducibleDownload_[0-9A-Za-z]{8}$",
-                     all.files = TRUE, full.names = TRUE, include.dirs = TRUE, no.. = TRUE)
-    for (f in fs[dir.exists(fs) & !nzchar(Sys.readlink(fs))]) {
-      newest <- newestMtime(f)
-      if (isTRUE(newest < cutoff)) unlink(f, recursive = TRUE)
+    hours <- as.numeric(hours)[1]
+    if (isTRUE(hours >= 0)) {
+      ## under an hour, a download that is idle (not stale) would be taken for dead
+      cutoff <- Sys.time() - max(hours, 1) * 3600
+      ## `rndstr()` makes 8 characters of 0-9, a-z, A-Z
+      fs <- list.files(destinationPath, pattern = "^\\.reproducibleDownload_[0-9A-Za-z]{8}$",
+                       all.files = TRUE, full.names = TRUE, include.dirs = TRUE, no.. = TRUE)
+      for (f in fs[dir.exists(fs) & !nzchar(Sys.readlink(fs))]) {
+        newest <- newestMtime(f)
+        if (isTRUE(newest < cutoff)) unlink(f, recursive = TRUE)
+      }
     }
   }), silent = TRUE)
   invisible(NULL)

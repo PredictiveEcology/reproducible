@@ -204,20 +204,33 @@ test_that("a digest that cannot be made keeps the download and does not fetch ag
 })
 
 ## The sidecar says "these bytes have this md5", so it is written only for bytes that have it.
-test_that("a file whose ETag is not its md5 gets no md5 sidecar claim", {
+## A server whose ETag looks like a hash but is not the file's (a git blob hash, as Gitea and
+## Hugging Face give) is recorded as an ETag only; later calls then do not download or digest again.
+test_that("an ETag that is not the file's hash is recorded as an ETag, not as a hash", {
   skip_if_not_installed("httr2")
   testInit()
-  body <- charToRaw("a file whose server ETag is not its md5\n")
-  wrong <- strrep("a", 32)
-  srv <- startTestHttpServer(body, name = "hash.txt", etag = paste0('"', wrong, '"'))
-  on.exit(srv$stop(), add = TRUE)
-  td <- tempdir2(rndstr(1, 6))
-  get <- function() suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
-
-  get()
-  sidecar <- makeRemoteHashFile(srv$url, td, "hash.txt", "")
-  expect_false(file.exists(sidecar) && any(grepl("^md5:", readLines(sidecar))))
-  expect_false(file.exists(sidecar) && identical(.parseRemoteHashFile(sidecar)$hash, wrong))
+  body <- charToRaw("a file whose server ETag is not its hash\n")
+  for (wrong in c(strrep("a", 32), strrep("b", 40))) {
+    srv <- startTestHttpServer(body, name = "hash.txt", etag = paste0('"', wrong, '"'))
+    on.exit(srv$stop(), add = TRUE)
+    nGet <- function() sum(grepl("^GET", readLines(srv$requests)))
+    for (withChecksums in c(TRUE, FALSE)) {
+      td <- tempdir2(rndstr(1, 6))
+      get <- function() suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+      get()
+      if (!withChecksums) unlink(file.path(td, "CHECKSUMS.txt"))
+      sidecar <- makeRemoteHashFile(srv$url, td, "hash.txt", "")
+      expect_true(file.exists(sidecar))
+      lines <- readLines(sidecar)
+      expect_false(any(grepl("^(md5|sha1|sha256):", lines)))
+      expect_true(paste0("etag:", '"', wrong, '"') %in% lines ||
+                    paste0("etag:", wrong) %in% lines)
+      n1 <- nGet()
+      get()
+      get()
+      expect_identical(nGet(), n1)
+    }
+  }
 })
 
 test_that("a file that has the md5 the server gives gets the sidecar, and is not downloaded again", {
@@ -229,7 +242,15 @@ test_that("a file that has the md5 the server gives gets the sidecar, and is not
   on.exit(srv$stop(), add = TRUE)
   td <- tempdir2(rndstr(1, 6))
   get <- function() suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+  nDigest <- 0L
+  realDigest <- reproducible:::.digest
+  testthat::local_mocked_bindings(.digest = function(...) {
+    nDigest <<- nDigest + 1L
+    realDigest(...)
+  }, .package = "reproducible")
   get()
+  ## the download check has digested the file; the sidecar does not digest it a second time
+  expect_lte(nDigest, 5L)
   sidecar <- makeRemoteHashFile(srv$url, td, "hash.txt", "")
   expect_true(paste0("md5:", md5) %in% readLines(sidecar))
   n1 <- sum(grepl("^GET", readLines(srv$requests)))

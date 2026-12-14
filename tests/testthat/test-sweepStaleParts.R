@@ -108,3 +108,18 @@ test_that("a recently written file keeps its staging folder; a symlink is not fo
   expect_true(file.exists(file.path(dest, ".reproducibleDownload_link00001")))
   expect_false(dir.exists(p$emptyStage)) # the link in it did not keep it alive
 })
+
+test_that("0 hours is taken as 1, and an option that is not a number does not stop a download", {
+  skip_on_cran()
+  testInit()
+  dest <- checkPath(file.path(tmpdir, "dest"), create = TRUE)
+  stage <- file.path(dest, ".reproducibleDownload_abcd1234")
+  dir.create(stage)
+  Sys.setFileTime(stage, Sys.time() - 600) # 10 minutes: maybe a slow download still running
+  withr::local_options(reproducible.stalePartHours = 0)
+  reproducible:::.sweepStaleDownloadParts(dest)
+  expect_true(dir.exists(stage))
+  withr::local_options(reproducible.stalePartHours = function() 1)
+  expect_no_error(reproducible:::.sweepStaleDownloadParts(dest))
+  expect_true(dir.exists(stage))
+})

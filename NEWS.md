@@ -6,7 +6,7 @@
 
 ## Bug fixes
 
-* `prepInputs()`/`preProcess()` wrote the `.hash` sidecar (`md5:<hash>`, with the size) right after a download without checking the bytes against that hash. A file kept after failing its ETag check (the server's ETag is not a content hash), or a resumed download, was then trusted by every later run, even if a job was killed before any other check. The digest line is now written only when the downloaded file has that digest; otherwise there is no sidecar, and a later run digests the file itself.
+* `prepInputs()`/`preProcess()` wrote the `.hash` sidecar (`md5:<hash>`, with the size) right after a download without checking the bytes against that hash. A file kept after failing its ETag check (the server's ETag is not a content hash), or a resumed download, was then trusted by every later run, even if a job was killed before any other check. The digest line is now written only when the downloaded file has that digest; otherwise only the ETag is recorded (`etag:`), which makes no claim about the bytes.
 
 * A download killed part-way (SIGKILL, e.g. a Slurm time limit) left its `.reproducibleDownload_*` staging folder, with the `.part` file in it, in `destinationPath` (or in `reproducible.destinationPathShared`) for good; with 100-300 MB files and many jobs they piled up. When a download starts in a folder, those older than `reproducible.stalePartHours` (default 24) are now removed. Younger ones, other files and symlinks are left alone.
 
