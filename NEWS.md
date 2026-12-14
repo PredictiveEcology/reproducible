@@ -1,5 +1,11 @@
 # reproducible (development version)
 
+## New features
+
+* `prepInputs()` now checks a fresh download against the content hash the server gives for it (an md5, sha1 or sha256 ETag). A file that does not match is downloaded once more; if it still does not match, `prepInputs()` stops and names the url and both hashes, and records nothing for the file. Before, only the file size was checked.
+
+* A download that gets HTTP 408, 500, 502 or 504 is retried, as it already was for 429, 503 and 618. A one-off 408 from a data host had stopped a long run.
+
 ## Bug fixes
 
 * A COG read (`prepInputs()` with `to`, `cropTo` or `maskTo` on a `.tif` URL) now sends GDAL the user agent the user set in `reproducible.useragent`, as downloads already do. NRCan's download host answers 403 to a range request without a browser user agent, so the windowed read failed and `prepInputs()` downloaded the whole file (3.4 GB for one SCANFI v3 land-cover year). The package default is not sent.

@@ -1473,10 +1473,10 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
           connecttimeout = as.integer(getOption("reproducible.connecttimeout", 30L))[1]
         )
       ## GitHub answers 618 ("jwt:expired") when the signed redirect of a release asset has expired;
-      ## a fresh request to the same url gets a new one. httr2's default retries only 429 and 503.
+      ## a fresh request to the same url gets a new one. httr2's default retries only 429 and 503; a 408, 500, 502 or 504 is as brief.
       req <- req |> httr2::req_retry(
         max_tries = 3L,
-        is_transient = function(resp) httr2::resp_status(resp) %in% c(429L, 503L, 618L),
+        is_transient = function(resp) httr2::resp_status(resp) %in% c(408L, 429L, 500L, 502L, 503L, 504L, 618L),
         backoff = function(i) i
       )
       ua <- .dlUserAgent(i)
