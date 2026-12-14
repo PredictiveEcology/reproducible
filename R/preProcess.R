@@ -928,45 +928,15 @@ pp_download <- function(ctx) {
   )
   # The closure captures dlFunCaptured; do.call only sees non-language args.
   downloadFile_wrapper <- function(...) downloadFile(dlFun = dlFunCaptured, ...)
-  downloadOnce <- function() .fixNoFileExtension(
-    downloadFileResult = do.call(downloadFile_wrapper, dlArgs),
-    targetFile = ctx[["targetFile"]], archive = ctx$archive,
-    destinationPath = ctx$destinationPath, verbose = ctx$verbose
-  )
-  downloadFileResult <- downloadOnce()
+  downloadFileResult <- do.call(downloadFile_wrapper, dlArgs)
   } # end normal path
 
-  # When the remote publishes a content hash (md5/sha1/sha256, or an ETag that is one), the bytes
-  # just downloaded must match it. A mismatch is downloaded once more; a second one stops, before
-  # any sidecar or CHECKSUMS row vouches for the file.
-  meta <- NULL
-  haveStrong <- FALSE
-  if (!isTRUE(ctx$skipDownload) && !is.null(ctx$url) && !grepl("^file://", ctx$url)) {
-    dlFile <- downloadFileResult$downloaded
-    if (length(dlFile) && !is.na(dlFile[[1L]]) && file.exists(dlFile[[1L]])) {
-      meta <- tryCatch(getRemoteMetadata(url = ctx$url), error = function(e) NULL)
-      haveStrong <- !is.null(meta) && !is.null(meta$remoteAlgorithm) && nzchar(meta$remoteAlgorithm) &&
-        !identical(meta$remoteAlgorithm, "etag-opaque") &&
-        !is.null(meta$remoteHash) && isTRUE(nzchar(meta$remoteHash))
-      if (haveStrong) {
-        localHash <- function() .digest(dlFile[[1L]], algo = meta$remoteAlgorithm, quickCheck = FALSE)
-        if (!identical(tolower(localHash()), tolower(meta$remoteHash))) {
-          messagePreProcess("The download of ", ctx$url, " does not match the ", meta$remoteAlgorithm,
-                            " the server gives for it; downloading it again", verbose = ctx$verbose)
-          unlink(dlFile[[1L]])
-          downloadFileResult <- downloadOnce()
-          dlFile <- downloadFileResult$downloaded
-          actual <- localHash()
-          if (!identical(tolower(actual), tolower(meta$remoteHash))) {
-            unlink(dlFile[[1L]])
-            stop("The file downloaded from ", ctx$url, " does not match the ", meta$remoteAlgorithm,
-                 " the server gives for it, after two downloads. Expected ", meta$remoteHash,
-                 ", got ", actual, ".")
-          }
-        }
-      }
-    }
-  }
+  if (!isTRUE(ctx$skipDownload))
+    downloadFileResult <- .fixNoFileExtension(
+      downloadFileResult = downloadFileResult,
+      targetFile = ctx[["targetFile"]], archive = ctx$archive,
+      destinationPath = ctx$destinationPath, verbose = ctx$verbose
+    )
 
   if (!is.null(downloadFileResult$targetFilePath))
     ctx$targetFilePath <- makeAbsolute(downloadFileResult$neededFiles, ctx$destinationPath)
@@ -1014,23 +984,35 @@ pp_download <- function(ctx) {
   # verified locally later. Only when the remote offers nothing verifiable does
   # this fall back to recording the opaque ETag, which can still be revalidated
   # via If-None-Match but proves nothing on its own.
-  if (!is.null(meta)) {
-    recAlgo <- if (haveStrong) meta$remoteAlgorithm else "etag"
-    recHash <- if (haveStrong) meta$remoteHash else meta$etag
-    ## Vouch only for a file of the size the server reports. dlGeneric() already refuses a
-    ## body shorter than its Content-Length; a mismatch here means the remote changed since.
-    remoteSize <- suppressWarnings(as.numeric(meta$fileSize))[1L]
-    localSize <- file.size(dlFile[[1L]])
-    if (!is.na(remoteSize) && !isTRUE(remoteSize == localSize)) recHash <- NULL
+  if (!isTRUE(ctx$skipDownload) && !is.null(ctx$url) &&
+      !grepl("^file://", ctx$url)) {
+    dlFile <- downloadFileResult$downloaded
+    if (length(dlFile) && !is.na(dlFile[[1L]]) && file.exists(dlFile[[1L]])) {
+      meta <- tryCatch(getRemoteMetadata(url = ctx$url), error = function(e) NULL)
+      if (!is.null(meta)) {
+        strongAlgo <- meta$remoteAlgorithm
+        haveStrong <- !is.null(strongAlgo) && nzchar(strongAlgo) &&
+          !identical(strongAlgo, "etag-opaque") &&
+          !is.null(meta$remoteHash) && isTRUE(nzchar(meta$remoteHash))
 
-    if (!is.null(recHash) && isTRUE(nzchar(recHash))) {
-      sidecar <- makeRemoteHashFile(ctx$url, ctx$destinationPath,
-                                    basename(dlFile[[1L]]), "")
-      # makeRemoteHashFile() will not overwrite, so clear a stale one first
-      if (file.exists(sidecar)) unlink(sidecar)
-      makeRemoteHashFile(ctx$url, ctx$destinationPath, basename(dlFile[[1L]]),
-                         recHash, algorithm = recAlgo, write = TRUE,
-                         etag = if (haveStrong) meta$etag else NULL, size = localSize)
+        recAlgo <- if (haveStrong) strongAlgo else "etag"
+        recHash <- if (haveStrong) meta$remoteHash else meta$etag
+        ## Vouch only for a file of the size the server reports. dlGeneric() already refuses a
+        ## body shorter than its Content-Length; a mismatch here means the remote changed since.
+        remoteSize <- suppressWarnings(as.numeric(meta$fileSize))[1L]
+        localSize <- file.size(dlFile[[1L]])
+        if (!is.na(remoteSize) && !isTRUE(remoteSize == localSize)) recHash <- NULL
+
+        if (!is.null(recHash) && isTRUE(nzchar(recHash))) {
+          sidecar <- makeRemoteHashFile(ctx$url, ctx$destinationPath,
+                                        basename(dlFile[[1L]]), "")
+          # makeRemoteHashFile() will not overwrite, so clear a stale one first
+          if (file.exists(sidecar)) unlink(sidecar)
+          makeRemoteHashFile(ctx$url, ctx$destinationPath, basename(dlFile[[1L]]),
+                             recHash, algorithm = recAlgo, write = TRUE,
+                             etag = if (haveStrong) meta$etag else NULL, size = localSize)
+        }
+      }
     }
   }
 

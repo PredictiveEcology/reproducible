@@ -1417,6 +1417,28 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   bn <- gsub("\\?|\\&", "_", bn) # causes errors with ? and maybe &
   destFile <- file.path(destinationPath, bn)
 
+  res <- .dlGenericFetch(url, destinationPath, destFile, bn, wasRemapped, verbose)
+  ## The bytes just written are the bytes at `url`: the one place they can be checked against what
+  ## the server says they are. A mismatch is fetched once more; a second one stops.
+  expected <- .dlRemoteHash(url)
+  if (!is.null(expected) && !.dlHashMatches(destFile, expected)) {
+    messagePreProcess("The download of ", url, " does not match the ", expected$algorithm,
+                      " the server gives for it; downloading it again", verbose = verbose)
+    unlink(destFile)
+    res <- .dlGenericFetch(url, destinationPath, destFile, bn, wasRemapped, verbose)
+    if (!.dlHashMatches(destFile, expected)) {
+      actual <- .digest(destFile, algo = expected$algorithm, quickCheck = FALSE)
+      unlink(destFile)
+      stop("The file downloaded from ", url, " does not match the ", expected$algorithm,
+           " the server gives for it, after two downloads. Expected ", expected$hash,
+           ", got ", actual, ".", call. = FALSE)
+    }
+  }
+  res
+}
+
+## One attempt at the download of `url` to `destFile`; see dlGeneric().
+.dlGenericFetch <- function(url, destinationPath, destFile, bn, wasRemapped, verbose) {
   # Feature A: parallel ranged download. Used ONLY for URLs that the
   # `reproducible.urlRemap` hook redirected to a (Range-capable) mirror -- see
   # `wasRemapped` above. When eligible, it engages if the server advertises
@@ -1473,10 +1495,12 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
           connecttimeout = as.integer(getOption("reproducible.connecttimeout", 30L))[1]
         )
       ## GitHub answers 618 ("jwt:expired") when the signed redirect of a release asset has expired;
-      ## a fresh request to the same url gets a new one. httr2's default retries only 429 and 503; a 408, 500, 502 or 504 is as brief.
+      ## a fresh request to the same url gets a new one. httr2's default retries only 429 and 503;
+      ## a 408, 500, 502 or 504 is as brief.
       req <- req |> httr2::req_retry(
         max_tries = 3L,
-        is_transient = function(resp) httr2::resp_status(resp) %in% c(408L, 429L, 500L, 502L, 503L, 504L, 618L),
+        is_transient = function(resp)
+          httr2::resp_status(resp) %in% c(408L, 429L, 500L, 502L, 503L, 504L, 618L),
         backoff = function(i) i
       )
       ua <- .dlUserAgent(i)
@@ -1578,6 +1602,25 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   }
 
   list(destFile = destFile)
+}
+
+## The content hash the server gives for a plain-http `url` (list(algorithm, hash)), or NULL when
+## there is none to check against: not http(s), a Google Drive url, an opaque ETag, or a server
+## whose ETag is not the md5 of the bytes received (an encoded body, which curl decodes;
+## server-side encryption, whose ETag is not a content digest).
+.dlRemoteHash <- function(url) {
+  if (!grepl("^https?://", url) || isGoogleDriveURL(url) || isGoogleID(url)) return(NULL)
+  meta <- tryCatch(getRemoteMetadata(url = url), error = function(e) NULL)
+  if (is.null(meta) || !isTRUE(meta$etagIsContentHash) ||
+      !(meta$remoteAlgorithm %in% c("md5", "sha1", "sha256")) || !isTRUE(nzchar(meta$remoteHash)))
+    return(NULL)
+  list(algorithm = meta$remoteAlgorithm, hash = meta$remoteHash)
+}
+
+.dlHashMatches <- function(file, expected) {
+  got <- tryCatch(.digest(file, algo = expected$algorithm, quickCheck = FALSE),
+                  error = function(e) NA_character_)
+  isTRUE(tolower(got) == tolower(expected$hash))
 }
 
 ## The user agent for try `i` of dlGeneric(). With the package default, only the first try sends it: some sites

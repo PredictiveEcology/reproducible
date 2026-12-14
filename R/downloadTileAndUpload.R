@@ -1177,9 +1177,13 @@ getRemoteMetadata <- function(targetFile, isGDurl, url) {
   }
   remoteAlgorithm <- .classifyRemoteHashAlgo(remoteHash, isGDurl = isGDurl)
   if (!exists("etagRaw", inherits = FALSE)) etagRaw <- NULL
+  ## Whether the ETag is the digest of the bytes a client receives. It is not when the body is
+  ## encoded (curl decodes it) or the object is server-side encrypted with KMS or a client key.
+  etagIsContentHash <- isGDurl || (is.null(head$contentEncoding) && is.null(head$encryptionC) &&
+                                     !isTRUE(grepl("kms", head$encryption)))
   list(targetFile = targetFile, fileSize = fileSize, remoteHash = remoteHash,
        remoteAlgorithm = remoteAlgorithm, timestampOnline = timestampOnline,
-       etag = etagRaw)
+       etag = etagRaw, etagIsContentHash = etagIsContentHash)
 }
 
 # HEAD a non-Drive URL and return the headers getRemoteMetadata() uses, as plain values (the
@@ -1190,7 +1194,11 @@ getRemoteMetadata <- function(targetFile, isGDurl, url) {
   list(etag = httr2::resp_headers(response)[["etag"]],
        contentLength = httr2::resp_header(response, "content-length"),
        date = httr2::resp_header(response, "Date"),
-       contentDisposition = httr2::resp_header(response, "content-disposition"))
+       contentDisposition = httr2::resp_header(response, "content-disposition"),
+       contentEncoding = httr2::resp_header(response, "content-encoding"),
+       encryption = httr2::resp_header(response, "x-amz-server-side-encryption"),
+       encryptionC = httr2::resp_header(response,
+                                        "x-amz-server-side-encryption-customer-algorithm"))
 }
 
 ## What identifies the content behind a HEAD answer: the ETag, size and file name. Not `date`, the
