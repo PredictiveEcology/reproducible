@@ -779,7 +779,9 @@ expectSharedSkipped <- function(shared, d1, d2, src) {
   expect_length(res$warns, 2L)  # once per destinationPath, not once per call
   expect_match(res$warns[1], "not used for this destinationPath")
   expect_false(file.exists(file.path(shared, "foo.csv")))
-  expect_length(setdiff(list.files(shared, all.files = TRUE, no.. = TRUE), "CHECKSUMS.txt"), 0L)
+  expect_length(list.files(shared, all.files = TRUE, no.. = TRUE), 0L)
+  for (d in c(shared, d1, d2))
+    expect_length(list.files(d, all.files = TRUE, pattern = "LinkProbe"), 0L)
   expect_true(file.exists(file.path(d1, "foo.csv")))
   expect_true(file.exists(file.path(d2, "foo.csv")))
   ## a second round for the same pairs is silent
@@ -809,6 +811,40 @@ test_that("X3: shared folder on another filesystem (tmpfs) -> not used, warning 
   skip_if(suppressWarnings(file.link(probe, file.path(d1, "p"))),
           "/dev/shm and tempdir() are on the same filesystem")
   expectSharedSkipped(file.path(shm, "shared"), d1, d2, src)
+})
+
+test_that("X5: probes from processes with the same seed do not collide", {
+  skip_on_os("windows")
+  skip_if_not_installed("parallel")
+  testInit("digest")
+  shared <- file.path(tmpdir, "shared")
+  dests <- file.path(tmpdir, paste0("d", 1:6))
+  canHardLink <- getFromNamespace(".canHardLink", "reproducible")
+  for (d in c(shared, dests)) dir.create(d)
+  res <- parallel::mclapply(seq_along(dests), function(i) {
+    set.seed(42)
+    vapply(1:400, function(k) isTRUE(canHardLink(shared, dests[i])), logical(1))
+  }, mc.cores = 6)
+  expect_true(all(unlist(res)))
+})
+
+test_that("X6: a shared folder reached through a symlink to a missing folder warns once", {
+  skip_on_os("windows")
+  skip_if_not(dir.exists("/dev/shm") && file.access("/dev/shm", 2) == 0, "no /dev/shm")
+  testInit("digest")
+  target <- file.path("/dev/shm", paste0("reproducibleTest_", basename(tmpdir)))
+  withr::defer(unlink(target, recursive = TRUE))
+  lnk <- file.path(tmpdir, "shmlink")
+  file.symlink(target, lnk)
+  d <- file.path(tmpdir, "d"); dir.create(d)
+  probe <- file.path(tmpdir, "p"); file.create(probe)
+  skip_if(dir.create(target) && suppressWarnings(file.link(probe, file.path(target, "p"))),
+          "/dev/shm and tempdir() are on the same filesystem")
+  unlink(target, recursive = TRUE)  # the symlink dangles, as before the first run
+  withr::local_options(list(reproducible.destinationPathShared = lnk))
+  sharedPathFor <- getFromNamespace(".sharedPathFor", "reproducible")
+  expect_warning(sharedPathFor(d), "do not work")
+  expect_no_warning(sharedPathFor(d))
 })
 
 test_that("X4: shared folder that cannot be created -> not used, no crash", {

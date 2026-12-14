@@ -103,7 +103,7 @@ dynamic terminal the native in-place bar is used and this has no effect.
 \item{\code{download.resumeTries}}{
 Default: \code{5L}. When a single-stream download ends before the server's
 \code{Content-Length} (the connection dropped part-way through the body) and the
-server advertises \code{Accept-Ranges: bytes}, \code{\link[=dlGeneric]{dlGeneric()}} asks for the rest
+server advertises \verb{Accept-Ranges: bytes}, \code{\link[=dlGeneric]{dlGeneric()}} asks for the rest
 with \verb{Range: bytes=<bytes received>-}, one connection at a time, and appends
 it to the partial file. This is the maximum number of such requests per
 download. A server that answers \code{200} instead of \verb{206 Partial Content} is

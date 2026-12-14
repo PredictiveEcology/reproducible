@@ -1353,7 +1353,7 @@ appendChecksumsTable <- function(checkSumFilePath, filesToChecksum,
           if (fsArch <= 10) {
             # corrupted
             unlink(archive[1])
-            shared <- setdiff(.sharedCopiesOf(archive[1], archive[1]), normPath(archive[1]))
+            shared <- setdiff(.sharedCopiesOf(archive[1], archive[1], dirname(archive[1])), normPath(archive[1]))
             message("archive (", archive[1], ") appears corrupted; deleting it.",
                     if (length(shared))
                       paste0(" Its copy in reproducible.destinationPathShared (",
