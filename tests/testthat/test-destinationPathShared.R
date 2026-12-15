@@ -738,6 +738,128 @@ test_that("I1+I2: Cache(prepInputs(...)) — cold uses destinationPathShared; wa
 
 
 # ===========================================================================
+# §5.9  Shared folder and destinationPath on different filesystems
+# ===========================================================================
+
+# Two destinationPaths fetch the same file through a shared folder. Returns the paths and
+# the warnings the two calls gave.
+fetchTwice <- function(shared, dest1, dest2, src) {
+  fix <- makeFixture(src, "foo.csv")
+  warns <- character()
+  one <- function(d) withCallingHandlers(
+    capture.output(preProcess(url = fix$url, targetFile = "foo.csv", destinationPath = d,
+                              fun = NA, verbose = -1)),
+    warning = function(w) {
+      warns <<- c(warns, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+  one(dest1)
+  one(dest2)
+  list(warns = grep("different filesystem", warns, value = TRUE))
+}
+
+test_that("X1: shared folder on the same filesystem is used; destinationPaths hard-link to it", {
+  skip_on_os("windows")
+  testInit("digest")
+  shared <- file.path(tmpdir, "shared"); src <- file.path(tmpdir, "src")
+  d1 <- file.path(tmpdir, "d1"); d2 <- file.path(tmpdir, "d2")
+  for (d in c(shared, d1, d2, src)) dir.create(d, recursive = TRUE)
+  withr::local_options(list(reproducible.destinationPathShared = shared))
+  res <- fetchTwice(shared, d1, d2, src)
+  expect_length(res$warns, 0L)
+  expect_true(file.exists(file.path(shared, "foo.csv")))
+  expect_true(isTRUE(sameInode(file.path(d1, "foo.csv"), file.path(shared, "foo.csv"))))
+  expect_true(isTRUE(sameInode(file.path(d2, "foo.csv"), file.path(shared, "foo.csv"))))
+})
+
+expectSharedSkipped <- function(shared, d1, d2, src) {
+  withr::local_options(list(reproducible.destinationPathShared = shared),
+                       .local_envir = parent.frame())
+  res <- fetchTwice(shared, d1, d2, src)
+  expect_length(res$warns, 2L)  # once per destinationPath, not once per call
+  expect_match(res$warns[1], "not used for this destinationPath")
+  expect_false(file.exists(file.path(shared, "foo.csv")))
+  expect_length(list.files(shared, all.files = TRUE, no.. = TRUE), 0L)
+  for (d in c(shared, d1, d2))
+    expect_length(list.files(d, all.files = TRUE, pattern = "LinkProbe"), 0L)
+  expect_true(file.exists(file.path(d1, "foo.csv")))
+  expect_true(file.exists(file.path(d2, "foo.csv")))
+  ## a second round for the same pairs is silent
+  res2 <- fetchTwice(shared, d1, d2, src)
+  expect_length(res2$warns, 0L)
+}
+
+test_that("X2: a link probe that fails -> shared folder not used, warning once per pair", {
+  testInit("digest")
+  shared <- file.path(tmpdir, "shared"); src <- file.path(tmpdir, "src")
+  d1 <- file.path(tmpdir, "d1"); d2 <- file.path(tmpdir, "d2")
+  for (d in c(shared, d1, d2, src)) dir.create(d, recursive = TRUE)
+  testthat::local_mocked_bindings(.canHardLink = function(sharedDir, destDir) FALSE)
+  expectSharedSkipped(shared, d1, d2, src)
+})
+
+test_that("X3: shared folder on another filesystem (tmpfs) -> not used, warning once per pair", {
+  skip_on_os("windows")
+  skip_if_not(dir.exists("/dev/shm") && file.access("/dev/shm", 2) == 0, "no /dev/shm")
+  testInit("digest")
+  shm <- file.path("/dev/shm", paste0("reproducibleTest_", basename(tmpdir)))
+  dir.create(shm)
+  withr::defer(unlink(shm, recursive = TRUE))
+  src <- file.path(tmpdir, "src"); d1 <- file.path(tmpdir, "d1"); d2 <- file.path(tmpdir, "d2")
+  for (d in c(d1, d2, src)) dir.create(d, recursive = TRUE)
+  probe <- file.path(shm, "p"); file.create(probe)
+  skip_if(suppressWarnings(file.link(probe, file.path(d1, "p"))),
+          "/dev/shm and tempdir() are on the same filesystem")
+  expectSharedSkipped(file.path(shm, "shared"), d1, d2, src)
+})
+
+test_that("X5: probes from processes with the same seed do not collide", {
+  skip_on_os("windows")
+  skip_if_not_installed("parallel")
+  testInit("digest")
+  shared <- file.path(tmpdir, "shared")
+  dests <- file.path(tmpdir, paste0("d", 1:2))
+  canHardLink <- getFromNamespace(".canHardLink", "reproducible")
+  for (d in c(shared, dests)) dir.create(d)
+  start <- Sys.time() + 1
+  res <- parallel::mclapply(seq_along(dests), function(i) {
+    set.seed(42)
+    while (Sys.time() < start) NULL  # begin together, so the probes interleave
+    vapply(1:3000, function(k) isTRUE(canHardLink(shared, dests[i])), logical(1))
+  }, mc.cores = 2)
+  expect_true(all(unlist(res)))
+})
+
+test_that("X6: a shared folder reached through a symlink to a missing folder warns once", {
+  skip_on_os("windows")
+  skip_if_not(dir.exists("/dev/shm") && file.access("/dev/shm", 2) == 0, "no /dev/shm")
+  testInit("digest")
+  target <- file.path("/dev/shm", paste0("reproducibleTest_", basename(tmpdir)))
+  withr::defer(unlink(target, recursive = TRUE))
+  lnk <- file.path(tmpdir, "shmlink")
+  file.symlink(target, lnk)
+  d <- file.path(tmpdir, "d"); dir.create(d)
+  probe <- file.path(tmpdir, "p"); file.create(probe)
+  skip_if(dir.create(target) && suppressWarnings(file.link(probe, file.path(target, "p"))),
+          "/dev/shm and tempdir() are on the same filesystem")
+  unlink(target, recursive = TRUE)  # the symlink dangles, as before the first run
+  withr::local_options(list(reproducible.destinationPathShared = lnk))
+  sharedPathFor <- getFromNamespace(".sharedPathFor", "reproducible")
+  expect_warning(sharedPathFor(d), "do not work")
+  expect_no_warning(sharedPathFor(d))
+})
+
+test_that("X4: shared folder that cannot be created -> not used, no crash", {
+  skip_on_os("windows")
+  testInit("digest")
+  src <- file.path(tmpdir, "src"); d1 <- file.path(tmpdir, "d1"); d2 <- file.path(tmpdir, "d2")
+  for (d in c(d1, d2, src)) dir.create(d, recursive = TRUE)
+  blocker <- file.path(tmpdir, "aFile"); file.create(blocker)
+  expectSharedSkipped(file.path(blocker, "shared"), d1, d2, src)
+})
+
+
+# ===========================================================================
 # §5.10  Performance smoke
 # ===========================================================================
 

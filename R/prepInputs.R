@@ -1313,7 +1313,7 @@ appendChecksumsTable <- function(checkSumFilePath, filesToChecksum,
   ## branch in downloadRemote() -- an error under the default overwrite = FALSE, and a
   ## private re-extraction that replaced the stash under overwrite = TRUE. Either way the
   ## hardlink count never climbed past 2, so every study area kept its own copy.
-  rip <- .sharedDirsFor(.getDestinationPathShared(), archive)
+  rip <- .sharedDirsFor(.sharedPathFor(destinationPath), archive)
   checkSumFilePaths <- if (!is.null(rip)) {
     unique(c(checkSumFilePath, file.path(rip, basename(checkSumFilePath))))
   } else {
@@ -1353,7 +1353,7 @@ appendChecksumsTable <- function(checkSumFilePath, filesToChecksum,
           if (fsArch <= 10) {
             # corrupted
             unlink(archive[1])
-            shared <- setdiff(.sharedCopiesOf(archive[1], archive[1]), normPath(archive[1]))
+            shared <- setdiff(.sharedCopiesOf(archive[1], archive[1], dirname(archive[1])), normPath(archive[1]))
             message("archive (", archive[1], ") appears corrupted; deleting it.",
                     if (length(shared))
                       paste0(" Its copy in reproducible.destinationPathShared (",

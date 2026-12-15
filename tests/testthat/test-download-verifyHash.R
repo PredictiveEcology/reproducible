@@ -202,3 +202,160 @@ test_that("a digest that cannot be made keeps the download and does not fetch ag
     expect_no_error(suppressMessages(dlGeneric(srv2$url, td2, verbose = 1))))
   expect_identical(list.files(td2, all.files = TRUE, no.. = TRUE), "e.txt")
 })
+
+## The sidecar says "these bytes have this md5", so it is written only for bytes that have it.
+## A server whose ETag looks like a hash but is not the file's (a git blob hash, as Gitea and
+## Hugging Face give) is recorded as an ETag only; later calls then do not download or digest again.
+test_that("an ETag that is not the file's hash is recorded as an ETag, not as a hash", {
+  skip_if_not_installed("httr2")
+  testInit()
+  body <- charToRaw("a file whose server ETag is not its hash\n")
+  for (wrong in c(strrep("a", 32), strrep("b", 40))) {
+    srv <- startTestHttpServer(body, name = "hash.txt", etag = paste0('"', wrong, '"'))
+    on.exit(srv$stop(), add = TRUE)
+    nGet <- function() sum(grepl("^GET", readLines(srv$requests)))
+    for (withChecksums in c(TRUE, FALSE)) {
+      td <- tempdir2(rndstr(1, 6))
+      get <- function() suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+      get()
+      if (!withChecksums) unlink(file.path(td, "CHECKSUMS.txt"))
+      sidecar <- makeRemoteHashFile(srv$url, td, "hash.txt", "")
+      expect_true(file.exists(sidecar))
+      lines <- readLines(sidecar)
+      expect_false(any(grepl("^(md5|sha1|sha256):", lines)))
+      expect_true(paste0("etag:", '"', wrong, '"') %in% lines ||
+                    paste0("etag:", wrong) %in% lines)
+      n1 <- nGet()
+      get()
+      get()
+      expect_identical(nGet(), n1)
+    }
+  }
+})
+
+test_that("a file that has the md5 the server gives gets the sidecar, and is not downloaded again", {
+  skip_if_not_installed("httr2")
+  testInit()
+  body <- charToRaw("a file whose server ETag is its md5\n")
+  md5 <- digest::digest(body, algo = "md5", serialize = FALSE)
+  srv <- startTestHttpServer(body, name = "hash.txt", etag = paste0('"', md5, '"'))
+  on.exit(srv$stop(), add = TRUE)
+  td <- tempdir2(rndstr(1, 6))
+  get <- function() suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+  nDigest <- 0L
+  realDigest <- reproducible:::.digest
+  testthat::local_mocked_bindings(.digest = function(...) {
+    nDigest <<- nDigest + 1L
+    realDigest(...)
+  }, .package = "reproducible")
+  get()
+  ## the download check has digested the file; the sidecar does not digest it a second time
+  expect_lte(nDigest, 5L)
+  sidecar <- makeRemoteHashFile(srv$url, td, "hash.txt", "")
+  expect_true(paste0("md5:", md5) %in% readLines(sidecar))
+  n1 <- sum(grepl("^GET", readLines(srv$requests)))
+  get()
+  expect_identical(sum(grepl("^GET", readLines(srv$requests))), n1)
+})
+
+countDigests <- function(env = parent.frame()) {
+  n <- new.env()
+  n$n <- 0L
+  realDigest <- reproducible:::.digest
+  testthat::local_mocked_bindings(.digest = function(...) {
+    n$n <- n$n + 1L
+    realDigest(...)
+  }, .package = "reproducible", .env = env)
+  n
+}
+
+test_that("a file the remote has since changed (another size) gets no sidecar", {
+  skip_if_not_installed("httr2")
+  testInit()
+  body <- charToRaw("a file that changes on the server after the download\n")
+  md5 <- digest::digest(body, algo = "md5", serialize = FALSE)
+  srv <- startTestHttpServer(body, name = "hash.txt", etag = paste0('"', md5, '"'))
+  on.exit(srv$stop(), add = TRUE)
+  realMeta <- reproducible:::getRemoteMetadata
+  testthat::local_mocked_bindings(getRemoteMetadata = function(...) {
+    m <- realMeta(...)
+    m$fileSize <- as.numeric(m$fileSize) + 1
+    m
+  }, .package = "reproducible")
+  td <- tempdir2(rndstr(1, 6))
+  suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+  expect_false(file.exists(makeRemoteHashFile(srv$url, td, "hash.txt", "")))
+})
+
+test_that("a hash-like ETag that is not the file's hash costs no more digests than before", {
+  skip_if_not_installed("httr2")
+  testInit()
+  body <- charToRaw("a file whose server ETag is not its hash\n")
+  srv <- startTestHttpServer(body, name = "hash.txt", etag = paste0('"', strrep("a", 32), '"'))
+  on.exit(srv$stop(), add = TRUE)
+  n <- countDigests()
+  suppressMessages(prepInputs(url = srv$url, destinationPath = tempdir2(rndstr(1, 6)), fun = NA))
+  expect_lte(n$n, 6L) # origin/development: 6
+})
+
+test_that("a mismatch the download check did not see gets no sidecar, and the next call digests", {
+  skip_if_not_installed("httr2")
+  testInit()
+  body <- charToRaw("a file with a real md5 ETag, but other bytes on disk\n")
+  other <- charToRaw("some other bytes\n")
+  md5 <- digest::digest(other, algo = "md5", serialize = FALSE)
+  srv <- startTestHttpServer(body, name = "hash.txt", etag = paste0('"', md5, '"'))
+  on.exit(srv$stop(), add = TRUE)
+  ## as when the download check is skipped (a resumed download onto a stale part)
+  testthat::local_mocked_bindings(.dlVerifyHash = function(...) invisible(), .package = "reproducible")
+  td <- tempdir2(rndstr(1, 6))
+  get <- function() suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+  get()
+  expect_false(file.exists(makeRemoteHashFile(srv$url, td, "hash.txt", "")))
+  unlink(file.path(td, "CHECKSUMS.txt"))
+  n <- countDigests()
+  get()
+  expect_gt(n$n, 0L)
+})
+
+## A git-hash ETag (not the file's hash): later calls must not download or digest again, however
+## the file reached its place: by the third call, it asks the server nothing.
+laterCallsAreQuiet <- function(etag, name = "f.bin", body = as.raw(sample(0:255, 2000, TRUE)),
+                               dropChecksums = TRUE) {
+  srv <- startTestHttpServer(body, name = name, etag = etag)
+  on.exit(srv$stop(), add = TRUE)
+  td <- tempdir2(rndstr(1, 6))
+  nReq <- function() sum(grepl("^(GET|HEAD)", readLines(srv$requests)))
+  get <- function() suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+  get()
+  get() # the second call may still look at the server once
+  n1 <- nReq()
+  if (dropChecksums) unlink(file.path(td, "CHECKSUMS.txt"))
+  get()
+  nReq() - n1
+}
+
+test_that("an upper-case hex ETag that is not the file's hash is recorded and trusted", {
+  skip_if_not_installed("httr2")
+  testInit()
+  expect_identical(laterCallsAreQuiet(paste0('"', strrep("A", 32), '"')), 0L)
+})
+
+test_that("the ETag record survives a file with no extension (renamed after the download)", {
+  skip_if_not_installed("httr2")
+  testInit()
+  d <- tempdir2(rndstr(1, 6))
+  writeLines("some text", file.path(d, "a.txt"))
+  zipFile <- file.path(d, "a.zip")
+  skip_if(!nzchar(Sys.which("zip")), "no zip program")
+  withr::with_dir(d, suppressWarnings(utils::zip(zipFile, "a.txt", flags = "-q")))
+  body <- readBin(zipFile, "raw", file.size(zipFile)) # no extension in the url: it is guessed
+  srv <- startTestHttpServer(body, name = "noext", etag = paste0('"', strrep("a", 32), '"'))
+  on.exit(srv$stop(), add = TRUE)
+  td <- tempdir2(rndstr(1, 6))
+  suppressMessages(prepInputs(url = srv$url, destinationPath = td, fun = NA))
+  sidecar <- list.files(td, pattern = "\\.hash$", all.files = TRUE, full.names = TRUE)
+  expect_length(sidecar, 1L) # the file was renamed to noext.zip; the note went with it
+  expect_false(any(grepl("^(md5|sha1|sha256):", readLines(sidecar))))
+  expect_true(any(grepl("^etag:", readLines(sidecar))))
+})

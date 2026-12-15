@@ -152,7 +152,7 @@ setMethod(
         files <- files[inTxt]
       else {
         # might fail because it is listed in inputPaths; check there
-        possPath <- .getDestinationPathShared()
+        possPath <- .sharedPathFor(path)
         # can be length > 1
         if (!is.null(possPath)) {
           possPath <- normPath(possPath)
