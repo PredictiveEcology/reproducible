@@ -17,7 +17,7 @@
 #' @description
 #' `r lifecycle::badge("experimental")`
 #'
-#' A *ledger* is one `.rds` file of spatial rows: a data.frame with a geometry column (and
+#' A *ledger* is one `.rds` file of spatial rows: an `sf` object, i.e. a data.frame with a geometry column (and
 #' any other columns, including list-columns such as fitted parameters or models). The
 #' functions here describe a ledger, read the rows that overlap an area, add rows, and run a
 #' computation only for an area the ledger does not yet cover.
@@ -356,8 +356,16 @@ CacheGeo <- function(..., ledger, area, compute, match = .cacheGeoMatches, toler
 
 .geoEmpty <- function() sf::st_sf(geometry = sf::st_sfc())
 
+## A data.frame names its geometry in the `sf_column` attribute when it was an sf (ledgers were saved
+## that way until 2026-12), else take `geometry`: st_as_sf() alone takes the first sfc column,
+## which may be a second geometry stored as an attribute.
 .geoToSf <- function(x) {
-  if (!inherits(x, "sf")) x <- sf::st_as_sf(x)
+  if (!inherits(x, "sf")) {
+    sfCol <- attr(x, "sf_column")
+    if (is.null(sfCol) || !sfCol %in% names(x))
+      sfCol <- if ("geometry" %in% names(x)) "geometry" else NULL
+    x <- if (is.null(sfCol)) sf::st_as_sf(x) else sf::st_as_sf(x, sf_column_name = sfCol)
+  }
   checkNameHasGeom(x)
 }
 
@@ -864,10 +872,10 @@ saveViaTemp <- function(x, path, ..., writer = NULL) {
 }
 
 ## Save to a temporary name and rename over the file, unless the content is what is already there.
-## Returns the md5 of the file.
+## Returns the md5 of the file. Saved as sf, so the file says which column is the geometry.
 .geoSave <- function(rows, path, currentMd5) {
   tmp <- tempfile(pattern = paste0(".", basename(path), "."), tmpdir = dirname(path))
-  saveRDS(as.data.frame(rows), tmp)
+  saveRDS(rows, tmp)
   md5 <- digest::digest(file = tmp)
   if (identical(md5, currentMd5)) unlink(tmp) else file.rename(tmp, path)
   md5

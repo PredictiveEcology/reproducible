@@ -184,6 +184,29 @@ test_that("a ledger file with a `crs` column and no crs on the geometry still re
   expect_identical(sf::st_crs(rows), sf::st_crs(toyCRS))
 })
 
+test_that("a second geometry column stays an attribute through writes and reads", {
+  testInit(c("sf", "terra"))
+  dPath <- checkPath(tempdir2(), create = TRUE)
+  rows <- toyRows()
+  rows$core <- sf::st_buffer(sf::st_centroid(sf::st_geometry(rows)), 1000) # a 1 km core in each square
+  led <- newToyLedger(dPath, rows)
+  expect_s3_class(readRDS(file.path(dPath, "toy.rds")), "sf")
+  CacheGeoWrite(led, toySquare("P4", 50, 60), verbose = 0)
+  back <- CacheGeoRead(led, area = NULL, verbose = 0)
+  expect_identical(attr(back, "sf_column"), "geometry")
+  expect_true("core" %in% names(back))
+  expect_equal(as.numeric(sf::st_area(back)), rep(1e8, 4)) # the 10 x 10 km squares, not the cores
+  ## an area that misses P1's core but not P1
+  expect_identical(CacheGeoRead(led, toyArea(0.5, 2), verbose = 0)$polygonID, "P1")
+
+  ## a ledger saved as a data.frame, as before: its sf_column attribute names the geometry
+  old <- as.data.frame(rows)
+  old <- old[, c("polygonID", "core", "geometry")] # core first: st_as_sf() alone would take it
+  saveRDS(old, file.path(dPath, "old.rds"))
+  oldLed <- CacheGeoLedger("old.rds", destinationPath = dPath, key = "polygonID")
+  expect_identical(attr(CacheGeoRead(oldLed, area = NULL, verbose = 0), "sf_column"), "geometry")
+})
+
 test_that("CacheGeoRead has no side effects on a shared-disk remote", {
   testInit(c("sf", "terra"))
   dPath <- checkPath(tempdir2(), create = TRUE)

@@ -112,7 +112,7 @@ nothing was pending).
 \description{
 \ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#experimental}{\figure{lifecycle-experimental.svg}{options: alt='[Experimental]'}}}{\strong{[Experimental]}}
 
-A \emph{ledger} is one \code{.rds} file of spatial rows: a data.frame with a geometry column (and
+A \emph{ledger} is one \code{.rds} file of spatial rows: an \code{sf} object, i.e. a data.frame with a geometry column (and
 any other columns, including list-columns such as fitted parameters or models). The
 functions here describe a ledger, read the rows that overlap an area, add rows, and run a
 computation only for an area the ledger does not yet cover.
