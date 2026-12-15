@@ -1,0 +1,67 @@
+# #725: two urls whose files share a name, into ONE destinationPath (no destinationPathShared).
+# CHECKSUMS.txt lists a file by name, so the second url was handed the first url's file with no
+# GET. The `.hash` sidecar beside a file records the url it came from. A file:// url writes no
+# sidecar, so the namesake test uses a local HTTP server (startTestHttpServer(), helper-httpServer.R).
+
+nGets <- function(srv) {
+  if (!file.exists(srv$requests)) return(0L)
+  sum(startsWith(readLines(srv$requests, warn = FALSE), "GET"))
+}
+
+test_that("N1: a namesake from another url replaces the file in one destinationPath (#725)", {
+  testInit("digest")
+  bodyA <- charToRaw("release A\n")
+  bodyB <- charToRaw(strrep("release B\n", 20))
+  etagOf <- function(b) { f <- tempfile(); writeBin(b, f); paste0('"', unname(tools::md5sum(f)), '"') }
+  sA <- startTestHttpServer(bodyA, name = "data.csv", etag = etagOf(bodyA))
+  sB <- startTestHttpServer(bodyB, name = "data.csv", etag = etagOf(bodyB))
+  on.exit({sA$stop(); sB$stop()}, add = TRUE)
+  d <- file.path(tmpdir, "proj")
+  pp <- function(url) {
+    msgs <- character()
+    p <- withCallingHandlers(
+      preProcess(url = url, targetFile = "data.csv", archive = NA, fun = NA,
+                 destinationPath = d, verbose = 1)$targetFilePath,
+      message = function(m) { msgs <<- c(msgs, conditionMessage(m)); invokeRestart("muffleMessage") })
+    list(path = p, msg = paste(msgs, collapse = "\n"))
+  }
+  content <- function(r) readBin(r$path, "raw", file.size(r$path))
+
+  rA <- pp(sA$url)
+  expect_identical(content(rA), bodyA)
+  expect_false(grepl("Two urls share", rA$msg))
+
+  rB <- pp(sB$url)
+  expect_identical(content(rB), bodyB)
+  expect_gte(nGets(sB), 1L)
+  expect_match(rB$msg, "Two urls share the file name data.csv")
+  ## B's file is the clean state for B: one sidecar, and the next call downloads nothing
+  expect_length(list.files(d, pattern = "^\\.data\\.csv_.*\\.hash$", all.files = TRUE), 1L)
+  getsB <- nGets(sB)
+  rB2 <- pp(sB$url)
+  expect_identical(nGets(sB), getsB)
+  expect_false(grepl("Two urls share", rB2$msg))
+
+  ## and back: A downloads again, which is expected
+  getsA <- nGets(sA)
+  rA2 <- pp(sA$url)
+  expect_identical(content(rA2), bodyA)
+  expect_gt(nGets(sA), getsA)
+  expect_match(rA2$msg, "Two urls share the file name data.csv")
+})
+
+test_that("N2: a file with no sidecar is used as before (#725)", {
+  testInit("digest")
+  src <- file.path(tmpdir, "src"); dir.create(src)
+  writeLines("mine", file.path(src, "data.csv"))
+  d <- file.path(tmpdir, "proj"); dir.create(d)
+  file.copy(file.path(src, "data.csv"), d)
+  expect_length(list.files(d, pattern = "\\.hash$", all.files = TRUE), 0L)
+  msgs <- character()
+  withCallingHandlers(
+    preProcess(url = paste0("file://", normPath(file.path(src, "data.csv"))), targetFile = "data.csv",
+               archive = NA, fun = NA, destinationPath = d, verbose = 1),
+    message = function(m) { msgs <<- c(msgs, conditionMessage(m)); invokeRestart("muffleMessage") })
+  expect_false(any(grepl("Two urls share", msgs)))
+  expect_identical(readLines(file.path(d, "data.csv")), "mine")
+})

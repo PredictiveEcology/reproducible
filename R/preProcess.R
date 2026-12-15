@@ -404,6 +404,7 @@ pp_checksums_init <- function(ctx) {
   # CHECKSUMS.txt locations). User can `rm` the .hash file to force a full
   # local re-verification.
   filesPreVerified <- character()
+  .dropFilesOfOtherUrls(filesToCheck, ctx$url, ctx$destinationPath, ctx$verbose)
   if (length(filesToCheck)) {
     sharedRoots <- .sharedPathFor(ctx$destinationPath)
     scoped <- .sharedDirsFor(sharedRoots, ctx$archive, ctx$url)
@@ -2854,6 +2855,43 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
     messagePreProcess("Local file ", localFile, " is not the size its .hash sidecar recorded; ",
                       "downloading it again", verbose = getOption("reproducible.verbose", 1))
   sidecars[ok]
+}
+
+#' Drop a local file that another url put there under the same name (#725)
+#'
+#' A file in `destinationPath` is found by its name, and CHECKSUMS.txt lists it by name, so a
+#' second url with a file of that name was given the first url's file with no request. A `.hash`
+#' sidecar beside the file records the url the file came from. If sidecars beside it name only
+#' other urls, the file is not `url`'s: it is deleted, with those sidecars and its rows in
+#' CHECKSUMS.txt, so every later check finds it absent and `url`'s file is downloaded. A file with
+#' no sidecar, or one whose sidecars record no url, has unknown provenance and is left alone.
+#' @return `NULL`, invisibly.
+#' @keywords internal
+#' @noRd
+.dropFilesOfOtherUrls <- function(files, url, destinationPath, verbose) {
+  if (is.null(.sharedUrlKey(url)) || !is.character(files)) return(invisible(NULL))
+  for (f in unique(files[file.exists(files) & !dir.exists(files)])) {
+    d <- dirname(f)
+    nm <- basename(f)
+    sidecars <- .findRemoteHashSidecars(nm, d)
+    if (!length(sidecars)) next
+    mine <- normPath(c(.remoteHashFilePath(url, d, nm), .legacyRemoteHashFilePath(url, d, nm)))
+    if (any(normPath(sidecars) %in% mine)) next
+    others <- vapply(sidecars, function(sc) {
+      u <- .parseRemoteHashFile(sc)$url
+      if (length(u) == 1L && nzchar(u)) u else NA_character_
+    }, character(1))
+    if (all(is.na(others)) || any(others %in% url)) next
+    others <- others[!is.na(others)]
+    messagePreProcess(.message$sameNameOtherUrl(f, others, url), verbose = verbose)
+    unlink(c(f, names(others)))
+    csfs <- identifyCHECKSUMStxtFile(c(d, destinationPath))
+    rels <- c(nm, makeRelative(f, destinationPath))
+    for (i in which(!duplicated(normPath(csfs))))
+      if (isTRUE(file.size(csfs[i]) > 0))
+        try(purgeChecksums(csfs[i], rels[i]), silent = TRUE)
+  }
+  invisible(NULL)
 }
 
 #' Find any remote-hash sidecar files for a given basename across one or more
