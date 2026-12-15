@@ -1447,7 +1447,11 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 .dlVerifyHash <- function(expected, url, destinationPath, destFile, bn, wasRemapped, verbose) {
   first <- .dlDigest(destFile, expected$algorithm)
   ## no digest (the file is gone, or unreadable): nothing to compare, so nothing to decide
-  if (is.na(first) || identical(first, tolower(expected$hash))) return(invisible())
+  if (is.na(first)) return(invisible())
+  if (identical(first, tolower(expected$hash))) {
+    .dlNoteVerified(destFile, expected$algorithm, first)
+    return(invisible())
+  }
   messagePreProcess("The download of ", url, " does not match the ", expected$algorithm,
                     " the server gives for it; downloading it again", verbose = verbose)
   ## a name of its own: other processes may be downloading `url` into this folder as well
@@ -1470,8 +1474,10 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
     return(invisible())
   }
   if (identical(second, tolower(h2$hash))) {
-    .renameOver(destFile2, destFile)
+    if (.renameOver(destFile2, destFile)) .dlNoteVerified(destFile, h2$algorithm, second)
   } else if (identical(second, first)) {
+    .dlNoteVerified(destFile, expected$algorithm, first, kind = "twice",
+                    etag = tolower(expected$hash))
     messagePreProcess("The ETag the server gives for ", url, " is not a content hash; ",
                       "the file is the same on a second download, so it is kept",
                       verbose = verbose)
@@ -1679,6 +1685,35 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 .dlDigest <- function(file, algo)
   tolower(tryCatch(.digest(file, algo = algo, quickCheck = FALSE),
                    error = function(e) NA_character_))
+
+## What the download check found out about a file, kept for pp_download() (which clears it): by
+## the file's size, modification time and name, which a rename or hard link into the destination
+## keeps. `kind` is "verified" (the bytes have the hash the server gave) or "twice" (they do not, but
+## a second download of the url gave the same bytes, so the ETag is not a content hash; `etag` is it).
+.dlNoteVerified <- function(file, algo, hash, kind = "verified", etag = NULL)
+  .pkgEnv[["dlVerified"]][[.dlFileKey(file)]] <-
+    list(algorithm = algo, hash = tolower(hash), kind = kind, etag = etag)
+
+.dlFileKey <- function(file)
+  paste(file.size(file), format(as.numeric(file.mtime(file)), digits = 17), basename(file),
+        sep = "|")
+
+## Make the note of `from` the note of `to`, a file made from it (by a new name).
+.dlCarryNote <- function(from, to) {
+  note <- .dlNote(from)
+  if (!is.null(note) && file.exists(to)) .pkgEnv[["dlVerified"]][[.dlFileKey(to)]] <- note
+}
+
+.dlNote <- function(file) .pkgEnv[["dlVerified"]][[.dlFileKey(file)]]
+
+## Do the bytes of `file` have `hash` (made with `algo`)? Known from the download check when it
+## was done (its digest is not repeated); digested otherwise (a resumed download, Google Drive).
+.dlIsVerified <- function(file, algo, hash) {
+  known <- .dlNote(file)
+  if (!is.null(known) && identical(known$algorithm, algo))
+    return(identical(known$hash, tolower(hash)))
+  identical(.dlDigest(file, algo), tolower(hash))
+}
 
 ## The user agent for try `i` of dlGeneric(). With the package default, only the first try sends it: some sites
 ## refuse it, so later tries go without. A user agent the user set is sent on every try: a site that needs it

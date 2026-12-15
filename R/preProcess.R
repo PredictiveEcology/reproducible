@@ -870,6 +870,7 @@ pp_remote_hash_check <- function(ctx) {
 # Phase 7: Download
 # ---------------------------------------------------------------------------
 pp_download <- function(ctx) {
+  on.exit(.pkgEnv[["dlVerified"]] <- NULL, add = TRUE) # notes of the download check: this call only
   # ------------------------------------------------------------------
   # Fast path: pp_remote_hash_check confirmed local file == remote.
   # Skip downloadFile() entirely; synthesise a minimal result so the
@@ -1001,7 +1002,22 @@ pp_download <- function(ctx) {
         ## body shorter than its Content-Length; a mismatch here means the remote changed since.
         remoteSize <- suppressWarnings(as.numeric(meta$fileSize))[1L]
         localSize <- file.size(dlFile[[1L]])
-        if (!is.na(remoteSize) && !isTRUE(remoteSize == localSize)) recHash <- NULL
+        sizeOK <- is.na(remoteSize) || isTRUE(remoteSize == localSize)
+        ## A digest line says "these bytes have this digest", so it is written only for bytes
+        ## that were checked against it. The one other record is the ETag alone (no claim about
+        ## the bytes, as for an opaque ETag), for a file the download check found identical on two
+        ## downloads though it does not have the hash the ETag looks like (Gitea, Hugging Face:
+        ## a git hash). Any other mismatch (a resumed download onto a stale part, a race) gets no
+        ## sidecar, so the next run digests the file and recovers.
+        strongOK <- sizeOK && haveStrong && .dlIsVerified(dlFile[[1L]], strongAlgo, meta$remoteHash)
+        if (haveStrong && !strongOK) {
+          note <- .dlNote(dlFile[[1L]])
+          twice <- identical(note$kind, "twice") &&
+            identical(note$etag, tolower(gsub('^"|"$', "", meta$etag)))
+          recAlgo <- "etag"
+          recHash <- if (twice) meta$etag else NULL
+        }
+        if (!sizeOK) recHash <- NULL
 
         if (!is.null(recHash) && isTRUE(nzchar(recHash))) {
           sidecar <- makeRemoteHashFile(ctx$url, ctx$destinationPath,
@@ -1010,7 +1026,7 @@ pp_download <- function(ctx) {
           if (file.exists(sidecar)) unlink(sidecar)
           makeRemoteHashFile(ctx$url, ctx$destinationPath, basename(dlFile[[1L]]),
                              recHash, algorithm = recAlgo, write = TRUE,
-                             etag = if (haveStrong) meta$etag else NULL, size = localSize)
+                             etag = if (strongOK) meta$etag else NULL, size = localSize)
         }
       }
     }
@@ -2330,6 +2346,7 @@ linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
         to = normPath(newFileWithExtension)
       )
     }
+    .dlCarryNote(downloadFileResult$downloaded, newFileWithExtension) # the note follows the file
     downloadFileResult$downloaded <- newFileWithExtension
   }
   downloadFileResult
@@ -2671,16 +2688,60 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
 #' on the same file system as its destination the finished file is also hard-linked into place
 #' rather than copied a second time. Falls back to [tempdir2()] when there is no
 #' `destinationPath` or the folder cannot be made. The caller removes it.
+#' Before making it, leftovers of killed downloads in `destinationPath` are removed
+#' ([.sweepStaleDownloadParts()]).
 #' @param destinationPath The folder the download is for, or `NULL`.
 #' @return The path of an existing, empty folder.
 #' @keywords internal
 #' @noRd
 .downloadStagingDir <- function(destinationPath) {
   if (length(destinationPath) == 1L && !is.na(destinationPath) && nzchar(destinationPath)) {
+    .sweepStaleDownloadParts(destinationPath)
     d <- file.path(destinationPath, paste0(".reproducibleDownload_", rndstr(1, 8)))
     if (isTRUE(dir.create(d, recursive = TRUE, showWarnings = FALSE))) return(normPath(d))
   }
   tempdir2(rndstr(1, 6))
+}
+
+#' Remove what killed downloads left in `destinationPath`
+#'
+#' A download killed outright (SIGKILL, e.g. a Slurm time limit) never runs its `on.exit()`, so its
+#' `.reproducibleDownload_*` staging folder, with the `.part` file in it, stays for good; on a
+#' shared download folder they pile up. Removed here: those folders (and only those; `.part` files
+#' are always inside one) whose newest modification time (of the folder and what is in it) is older
+#' than `reproducible.stalePartHours`. Anything younger may belong to a download running now,
+#' anything with another name is not ours, and symlinks are left alone. It never warns or stops.
+#' @param destinationPath The folder a download is about to start in.
+#' @param hours Age in hours (at least 1); `NA`, negative or not a number turns the sweep off.
+#' @return `NULL`, invisibly.
+#' @keywords internal
+#' @noRd
+.sweepStaleDownloadParts <- function(destinationPath,
+                                     hours = getOption("reproducible.stalePartHours", 24)) {
+  ## newest mtime of `f` and of what is in it, not following symlinks
+  newestMtime <- function(f) {
+    m <- file.mtime(f)
+    if (dir.exists(f)) {
+      for (g in list.files(f, all.files = TRUE, full.names = TRUE, no.. = TRUE))
+        if (!nzchar(Sys.readlink(g))) m <- max(m, newestMtime(g), na.rm = TRUE) # links: ignored
+    }
+    m
+  }
+  try(suppressWarnings({
+    hours <- as.numeric(hours)[1]
+    if (isTRUE(hours >= 0)) {
+      ## under an hour, a download that is idle (not stale) would be taken for dead
+      cutoff <- Sys.time() - max(hours, 1) * 3600
+      ## `rndstr()` makes 8 characters of 0-9, a-z, A-Z
+      fs <- list.files(destinationPath, pattern = "^\\.reproducibleDownload_[0-9A-Za-z]{8}$",
+                       all.files = TRUE, full.names = TRUE, include.dirs = TRUE, no.. = TRUE)
+      for (f in fs[dir.exists(fs) & !nzchar(Sys.readlink(fs))]) {
+        newest <- newestMtime(f)
+        if (isTRUE(newest < cutoff)) unlink(f, recursive = TRUE)
+      }
+    }
+  }), silent = TRUE)
+  invisible(NULL)
 }
 
 #' The sidecars that still vouch for `localFile`

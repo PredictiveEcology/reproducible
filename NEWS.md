@@ -6,6 +6,10 @@
 
 ## Bug fixes
 
+* `prepInputs()`/`preProcess()` wrote the `.hash` sidecar (`md5:<hash>`, with the size) right after a download without checking the bytes against that hash. A file kept after failing its ETag check, or a resumed download, was then trusted by every later run, even if a job was killed before any other check. The digest line is now written only when the downloaded file has that digest. The one other record is the ETag alone (`etag:`), which later runs trust, and it is written only for a file the download check found identical on two downloads while the server's ETag is not its hash (as on Gitea or Hugging Face). In any other case (a resumed download onto a stale part, a size that no longer matches the server's) there is no sidecar and the next run digests the file.
+
+* A download killed part-way (SIGKILL, e.g. a Slurm time limit) left its `.reproducibleDownload_*` staging folder, with the `.part` file in it, in `destinationPath` (or in `reproducible.destinationPathShared`) for good; with 100-300 MB files and many jobs they piled up. When a download starts in a folder, those older than `reproducible.stalePartHours` (default 24) are now removed. Younger ones, other files and symlinks are left alone.
+
 * A download that gets HTTP 408, 500, 502 or 504 is retried, as it already was for 429, 503 and 618. A one-off 408 from a data host had stopped a long run.
 
 * A COG read (`prepInputs()` with `to`, `cropTo` or `maskTo` on a `.tif` URL) now sends GDAL the user agent the user set in `reproducible.useragent`, as downloads already do. NRCan's download host answers 403 to a range request without a browser user agent, so the windowed read failed and `prepInputs()` downloaded the whole file (3.4 GB for one SCANFI v3 land-cover year). The package default is not sent.
