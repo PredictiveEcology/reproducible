@@ -922,6 +922,56 @@ detectActiveCores <- function(pattern = "", minCPU = 50) {
   if (is.null(oldVal)) FALSE else oldVal
 }
 
+## Whether a hard link from `sharedDir` into `destDir` works. Hard links cannot cross
+## filesystems, and linkOrCopy() then copies: a full copy in the shared folder plus one in
+## every destinationPath, which is worse than no shared folder. Checked with a probe file whose
+## name is unique to host, process and call (the RNG is no use: jobs may share a seed).
+## Returns `TRUE`, or the name of the step that failed.
+.canHardLink <- function(sharedDir, destDir) {
+  if (identical(normPath(sharedDir), normPath(destDir))) return(TRUE) # nothing to link
+  .pkgEnv$linkProbeCounter <- max(0L, .pkgEnv$linkProbeCounter) + 1L
+  probe <- file.path(sharedDir, paste0(".reproducibleLinkProbe_", Sys.info()[["nodename"]], "_",
+                                       Sys.getpid(), "_", .pkgEnv$linkProbeCounter))
+  linked <- file.path(destDir, basename(probe))
+  on.exit(unlink(c(probe, linked)), add = TRUE)
+  if (!isTRUE(tryCatch(file.create(probe), warning = function(w) FALSE, error = function(e) FALSE)))
+    return("file.create")
+  if (!isTRUE(tryCatch(file.link(probe, linked), warning = function(w) FALSE,
+                       error = function(e) FALSE)))
+    return("file.link")
+  TRUE
+}
+
+## The shared folder(s) to use for `destinationPath`: `.getDestinationPathShared()`, minus any
+## that cannot hard-link into `destinationPath` (other filesystem, or not writable), which are
+## warned about once per pair and then treated as if the option were unset. `NULL` if none.
+## With `destinationPath = NULL` nothing is checked.
+.sharedPathFor <- function(destinationPath = NULL) {
+  shared <- .getDestinationPathShared()
+  if (is.null(shared) || length(destinationPath) != 1L || is.na(destinationPath) ||
+      !nzchar(destinationPath))
+    return(shared)
+  keep <- vapply(shared, function(sh) {
+    ## made first, so the key normalizes the same way now and later (a symlink to a folder
+    ## that does not exist yet does not)
+    for (d in c(sh, destinationPath)) dir.create(d, recursive = TRUE, showWarnings = FALSE)
+    key <- paste(normPath(sh), normPath(destinationPath), sep = " -> ")
+    if (is.null(.pkgEnv$sharedLinkOk[[key]])) {
+      res <- .canHardLink(sh, destinationPath)
+      .pkgEnv$sharedLinkOk[[key]] <- isTRUE(res)
+      if (!isTRUE(res))
+        warning("hard links from '", sh, "' (reproducible.destinationPathShared) into '",
+                destinationPath, "' do not work (different filesystems, a filesystem without ",
+                "hard links, or a folder that cannot be written; ",
+                if (is.character(res)) res else "the link probe", " failed), so it is not used ",
+                "for this destinationPath. Put both on the same filesystem to share downloads.",
+                call. = FALSE)
+    }
+    .pkgEnv$sharedLinkOk[[key]]
+  }, logical(1))
+  if (any(keep)) shared[keep] else NULL
+}
+
 # Deprecated wrappers — to be removed in a future release; preserved only so
 # any out-of-tree code that referenced the previous (branch-only) names still
 # resolves until callers can be updated.

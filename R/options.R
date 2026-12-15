@@ -195,6 +195,10 @@
 #'     re-downloading the same (perhaps large) file over and over for each project.
 #'     Because the files are hardlinks, there is no extra space taken up by the apparently
 #'     duplicated files.
+#'     Hard links cannot cross filesystems, so this folder must be on the same filesystem as the
+#'     `destinationPath`. If it is not (or cannot be written), it is not used for that
+#'     `destinationPath`, with a warning (once per pair of folders); downloads then go only to
+#'     the `destinationPath`.
 #'
 #'     **Note:** the previous name for this option was `reproducible.inputPaths`; the old
 #'     name is still accepted and will continue to work, but `reproducible.destinationPathShared` is
