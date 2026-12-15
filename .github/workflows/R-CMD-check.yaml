@@ -16,6 +16,9 @@ jobs:
     uses: PredictiveEcology/actions/.github/workflows/R-CMD-check.yaml@main
     secrets: inherit
     with:
+      # A Postgres server on the ubuntu-latest (release) leg: tests/test-all.R runs the cache tests against it.
+      # Only on pushes to development (i.e. merges), not on PRs, to save runner time.
+      postgres: ${{ github.event_name == 'push' && github.ref == 'refs/heads/development' }}
       extra-packages: |
         rspatial/geodata
       # Run \dontrun / \donttest examples the way CRAN's incoming checks do.
