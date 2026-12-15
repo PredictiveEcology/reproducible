@@ -288,7 +288,12 @@ preProcess <- function(targetFile = NULL, url = NULL, archive = NULL, alsoExtrac
   runPipeline <- function(cc) {
     ## purge = 7 fetches this call's inputs into a scratch directory and swaps them in
     ## before the rest runs. See .purgeRefresh().
+    ## A file another url left under this name is replaced the same way (#725).
+    otherSidecars <- .sidecarsOfOtherUrls(c(cc$archive, cc$targetFilePath, cc$alsoExtract), cc$url,
+                                          cc$verbose)
+    if (length(otherSidecars)) cc$purge <- 7L
     cc <- .purgeRefresh(cc)
+    unlink(otherSidecars)
     cc <- .ppFetch(cc)
     cc <- pp_link_to_destination(cc)
     cc
@@ -404,7 +409,6 @@ pp_checksums_init <- function(ctx) {
   # CHECKSUMS.txt locations). User can `rm` the .hash file to force a full
   # local re-verification.
   filesPreVerified <- character()
-  .dropFilesOfOtherUrls(filesToCheck, ctx$url, ctx$destinationPath, ctx$verbose)
   if (length(filesToCheck)) {
     sharedRoots <- .sharedPathFor(ctx$destinationPath)
     scoped <- .sharedDirsFor(sharedRoots, ctx$archive, ctx$url)
@@ -2857,19 +2861,21 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
   sidecars[ok]
 }
 
-#' Drop a local file that another url put there under the same name (#725)
+#' Sidecars that say a local file came from another url (#725)
 #'
 #' A file in `destinationPath` is found by its name, and CHECKSUMS.txt lists it by name, so a
 #' second url with a file of that name was given the first url's file with no request. A `.hash`
-#' sidecar beside the file records the url the file came from. If sidecars beside it name only
-#' other urls, the file is not `url`'s: it is deleted, with those sidecars and its rows in
-#' CHECKSUMS.txt, so every later check finds it absent and `url`'s file is downloaded. A file with
-#' no sidecar, or one whose sidecars record no url, has unknown provenance and is left alone.
-#' @return `NULL`, invisibly.
+#' sidecar beside the file records the url the file came from. If the sidecars beside a file name
+#' only other urls, the file is not `url`'s: the caller then downloads it again with purge = 7
+#' (see .purgeRefresh()), which keeps the old file until the new one is ready and also drops the
+#' CHECKSUMS.txt rows of what was extracted from an archive. A file with no sidecar, or one whose
+#' sidecars record no url, has unknown provenance and is left alone.
+#' @return The other urls' sidecars (to delete once the new file is in place), or `character()`.
 #' @keywords internal
 #' @noRd
-.dropFilesOfOtherUrls <- function(files, url, destinationPath, verbose) {
-  if (is.null(.sharedUrlKey(url)) || !is.character(files)) return(invisible(NULL))
+.sidecarsOfOtherUrls <- function(files, url, verbose) {
+  out <- character()
+  if (is.null(.sharedUrlKey(url)) || !is.character(files)) return(out)
   for (f in unique(files[file.exists(files) & !dir.exists(files)])) {
     d <- dirname(f)
     nm <- basename(f)
@@ -2884,14 +2890,9 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
     if (all(is.na(others)) || any(others %in% url)) next
     others <- others[!is.na(others)]
     messagePreProcess(.message$sameNameOtherUrl(f, others, url), verbose = verbose)
-    unlink(c(f, names(others)))
-    csfs <- identifyCHECKSUMStxtFile(c(d, destinationPath))
-    rels <- c(nm, makeRelative(f, destinationPath))
-    for (i in which(!duplicated(normPath(csfs))))
-      if (isTRUE(file.size(csfs[i]) > 0))
-        try(purgeChecksums(csfs[i], rels[i]), silent = TRUE)
+    out <- c(out, names(others))
   }
-  invisible(NULL)
+  out
 }
 
 #' Find any remote-hash sidecar files for a given basename across one or more

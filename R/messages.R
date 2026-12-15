@@ -10,7 +10,7 @@
 
 .message$sameNameOtherUrl <- function(file, oldUrl, url)
   paste0("Two urls share the file name ", basename(file), " in this destinationPath (",
-         paste(unique(oldUrl), collapse = ", "), " and ", url, "); the file from the first was replaced ",
+         paste(unique(oldUrl), collapse = ", "), " and ", url, "); the file from the first is replaced ",
          "by the second's. Use a separate destinationPath for each url to keep both.")
 
 .message$SkipDownload <- "Skipping download of url; local copy already exists and passes checksums"

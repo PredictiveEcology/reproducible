@@ -50,6 +50,44 @@ test_that("N1: a namesake from another url replaces the file in one destinationP
   expect_match(rA2$msg, "Two urls share the file name data.csv")
 })
 
+test_that("N3: if the second url cannot be downloaded, the first url's file is still there (#725)", {
+  testInit("digest")
+  bodyA <- charToRaw("release A\n")
+  sA <- startTestHttpServer(bodyA, name = "data.csv", etag = '"a"')
+  sB <- startTestHttpServer(charToRaw("release B\n"), name = "other.csv", etag = '"b"')
+  on.exit({sA$stop(); sB$stop()}, add = TRUE)
+  d <- file.path(tmpdir, "proj")
+  pp <- function(url) preProcess(url = url, targetFile = "data.csv", archive = NA, fun = NA,
+                                 destinationPath = d, verbose = -1)$targetFilePath
+  p <- pp(sA$url)
+  urlB404 <- sub("other.csv", "data.csv", sB$url) # B's server has no data.csv
+  expect_error(suppressWarnings(pp(urlB404)))
+  expect_identical(readBin(p, "raw", file.size(p)), bodyA)
+})
+
+test_that("N4: a namesake archive does not leave the first archive's extracted file in use (#725)", {
+  testInit("digest")
+  skip_if(!nzchar(Sys.which("zip")), "zip binary not available")
+  mkzip <- function(txt) {
+    z <- tempfile(); dir.create(z)
+    writeLines(txt, file.path(z, "a.txt"))
+    withr::with_dir(z, utils::zip("data.zip", "a.txt", flags = "-q"))
+    readBin(file.path(z, "data.zip"), "raw", file.size(file.path(z, "data.zip")))
+  }
+  etagOf <- function(b) { f <- tempfile(); writeBin(b, f); paste0('"', unname(tools::md5sum(f)), '"') }
+  zA <- mkzip("zip A"); zB <- mkzip(strrep("zip B ", 50))
+  sA <- startTestHttpServer(zA, name = "data.zip", etag = etagOf(zA))
+  sB <- startTestHttpServer(zB, name = "data.zip", etag = etagOf(zB))
+  on.exit({sA$stop(); sB$stop()}, add = TRUE)
+  d <- file.path(tmpdir, "proj")
+  pp <- function(url) capture.output(type = "output", suppressMessages(
+    preProcess(url = url, targetFile = "a.txt", fun = NA, destinationPath = d, verbose = -1)))
+  pp(sA$url)
+  expect_identical(readLines(file.path(d, "a.txt")), "zip A")
+  pp(sB$url)
+  expect_identical(readLines(file.path(d, "a.txt")), strrep("zip B ", 50))
+})
+
 test_that("N2: a file with no sidecar is used as before (#725)", {
   testInit("digest")
   src <- file.path(tmpdir, "src"); dir.create(src)
