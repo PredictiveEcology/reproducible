@@ -103,7 +103,7 @@ dynamic terminal the native in-place bar is used and this has no effect.
 \item{\code{download.resumeTries}}{
 Default: \code{5L}. When a single-stream download ends before the server's
 \code{Content-Length} (the connection dropped part-way through the body) and the
-server advertises \verb{Accept-Ranges: bytes}, \code{\link[=dlGeneric]{dlGeneric()}} asks for the rest
+server advertises \code{Accept-Ranges: bytes}, \code{\link[=dlGeneric]{dlGeneric()}} asks for the rest
 with \verb{Range: bytes=<bytes received>-}, one connection at a time, and appends
 it to the partial file. This is the maximum number of such requests per
 download. A server that answers \code{200} instead of \verb{206 Partial Content} is
@@ -198,6 +198,10 @@ modularity (by placing downloaded objects in their \code{destinationPath}, but a
 re-downloading the same (perhaps large) file over and over for each project.
 Because the files are hardlinks, there is no extra space taken up by the apparently
 duplicated files.
+Hard links cannot cross filesystems, so this folder must be on the same filesystem as the
+\code{destinationPath}. If it is not (or cannot be written), it is not used for that
+\code{destinationPath}, with a warning (once per pair of folders); downloads then go only to
+the \code{destinationPath}.
 
 \if{html}{\out{<div class="sourceCode">}}\preformatted{**Note:** the previous name for this option was `reproducible.inputPaths`; the old
 name is still accepted and will continue to work, but `reproducible.destinationPathShared` is
@@ -611,6 +615,16 @@ released, so lock files exist only while in use. Needs a \code{filelock} whose \
 Windows, the files are kept as before. Set it to \code{FALSE} while processes with an older
 \code{filelock} share a cache or lock files with newer ones: an older \code{filelock} does not notice
 that a file it waits on was deleted, so it could hold a lock at the same time as a newer one.
+}
+\item{\code{stalePartHours}}{
+Default: \code{24}. When a download starts in a folder, the \verb{.reproducibleDownload_*} staging
+folders (and the \code{.part} files in them) that killed downloads (e.g. a Slurm time limit)
+left in that folder are removed if nothing in them has changed for this many hours.
+Younger ones are kept, as a download running now may be writing them. \code{NA} or a negative number turns it off; a number
+from 0 to 1 is taken as 1, so a download that is only slow is not mistaken for a dead one.
+A download that writes nothing for longer than this (e.g. a suspended job or a sleeping
+laptop) can lose its staging folder; it then fails with "could not be moved into place",
+and nothing is corrupted.
 }
 \item{\code{useragent}}{
 Default: \code{"https://github.com/PredictiveEcology/reproducible"}.

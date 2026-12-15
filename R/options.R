@@ -195,6 +195,10 @@
 #'     re-downloading the same (perhaps large) file over and over for each project.
 #'     Because the files are hardlinks, there is no extra space taken up by the apparently
 #'     duplicated files.
+#'     Hard links cannot cross filesystems, so this folder must be on the same filesystem as the
+#'     `destinationPath`. If it is not (or cannot be written), it is not used for that
+#'     `destinationPath`, with a warning (once per pair of folders); downloads then go only to
+#'     the `destinationPath`.
 #'
 #'     **Note:** the previous name for this option was `reproducible.inputPaths`; the old
 #'     name is still accepted and will continue to work, but `reproducible.destinationPathShared` is
@@ -632,6 +636,16 @@
 #'     `filelock` share a cache or lock files with newer ones: an older `filelock` does not notice
 #'     that a file it waits on was deleted, so it could hold a lock at the same time as a newer one.
 #'   }
+#'   \item{`stalePartHours`}{
+#'     Default: `24`. When a download starts in a folder, the `.reproducibleDownload_*` staging
+#'     folders (and the `.part` files in them) that killed downloads (e.g. a Slurm time limit)
+#'     left in that folder are removed if nothing in them has changed for this many hours.
+#'     Younger ones are kept, as a download running now may be writing them. `NA` or a negative number turns it off; a number
+#'     from 0 to 1 is taken as 1, so a download that is only slow is not mistaken for a dead one.
+#'     A download that writes nothing for longer than this (e.g. a suspended job or a sleeping
+#'     laptop) can lose its staging folder; it then fails with "could not be moved into place",
+#'     and nothing is corrupted.
+#'   }
 #'   \item{`useragent`}{
 #'     Default: `"https://github.com/PredictiveEcology/reproducible"`.
 #'     User agent for downloads using this package.
@@ -701,6 +715,7 @@ reproducibleOptions <- function() {
     )),
     reproducible.showSimilar = FALSE,
     reproducible.showSimilarDepth = 3,
+    reproducible.stalePartHours = 24,
     reproducible.tempPath = file.path(tempdir(), "reproducible"),
     reproducible.testCharacterAsFile = FALSE,
     reproducible.timeout = 12000,

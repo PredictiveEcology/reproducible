@@ -112,7 +112,7 @@ downloadFile <- function(archive, targetFile, neededFiles,
       bad <- checkSums$expectedFile[checkSums$result %in% "FAIL"]
       bad <- bad[file.exists(makeAbsolute(bad, destinationPath))]
       if (length(bad)) {
-        badPaths <- unique(normPath(c(makeAbsolute(bad, destinationPath), .sharedCopiesOf(bad, archive))))
+        badPaths <- unique(normPath(c(makeAbsolute(bad, destinationPath), .sharedCopiesOf(bad, archive, destinationPath))))
         messagePreProcess("Local cop", if (length(badPaths) > 1) "ies do" else "y does",
                           " not match CHECKSUMS.txt; downloading again to replace:\n  ",
                           paste(badPaths, collapse = "\n  "), verbose = verbose)
@@ -182,6 +182,9 @@ downloadFile <- function(archive, targetFile, neededFiles,
             failed <- numTries + 2
           # retrying a browser check cannot succeed; go straight to the manual-download advice
           if (any(grepl(.txtBrowserChallenge, downloadResults, fixed = TRUE)))
+            failed <- max(failed, numTries)
+          # two downloads that differ will not agree on a third
+          if (any(grepl(.txtHashMismatch, downloadResults, fixed = TRUE)))
             failed <- max(failed, numTries)
 
           downloadResults <- dlErrorHandling(failed, downloadResults, warns, messOrig, numTries, url,
@@ -267,7 +270,7 @@ downloadFile <- function(archive, targetFile, neededFiles,
                                           "test on CRAN (policy: fail gracefully)"))
                   }
                   localCopies <- unique(normPath(c(makeAbsolute(fileToDownload, destinationPath),
-                                                   .sharedCopiesOf(fileToDownload, archive))))
+                                                   .sharedCopiesOf(fileToDownload, archive, destinationPath))))
                   stop(
                     "\nDownloaded version of ", normPath(fileToDownload), " from url: ", url,
                     " did not match its entry in ", checksumFile, " (checksums failed).\n",
@@ -1417,6 +1420,81 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
   bn <- gsub("\\?|\\&", "_", bn) # causes errors with ? and maybe &
   destFile <- file.path(destinationPath, bn)
 
+  res <- .dlGenericFetch(url, destinationPath, destFile, bn, wasRemapped, verbose)
+  ## The bytes just written are the bytes at `url`: the one place they can be checked against what
+  ## the server's answer to this GET says they are; see .dlVerifyHash().
+  expected <- attr(res, "remoteHash")
+  attr(res, "remoteHash") <- NULL
+  if (!is.null(expected))
+    tryCatch(
+      .dlVerifyHash(expected, url, destinationPath, destFile, bn, wasRemapped, verbose),
+      error = function(e) {
+        if (inherits(e, "reproducibleHashMismatch")) stop(e)
+        messagePreProcess("The download of ", url, " could not be checked against the hash the ",
+                          "server gives for it (", conditionMessage(e), "); it is kept",
+                          verbose = verbose)
+      })
+  res
+}
+
+## Check `destFile`, just downloaded from `url`, against `expected` (list(algorithm, hash)). A
+## mismatch is fetched once more, to another name, so the first copy stays if that fails. A
+## server's hex ETag is not always a content hash (Gitea, GitLab and Hugging Face give a git blob
+## hash), so a second copy equal to the first is accepted; only two different copies, neither
+## matching its ETag, stop with an error of class `reproducibleHashMismatch`. A path with no answer
+## to hash (a resumed or ranged download) is not checked. The check never fails a download
+## otherwise: dlGeneric() catches any other error from it.
+.dlVerifyHash <- function(expected, url, destinationPath, destFile, bn, wasRemapped, verbose) {
+  first <- .dlDigest(destFile, expected$algorithm)
+  ## no digest (the file is gone, or unreadable): nothing to compare, so nothing to decide
+  if (is.na(first)) return(invisible())
+  if (identical(first, tolower(expected$hash))) {
+    .dlNoteVerified(destFile, expected$algorithm, first)
+    return(invisible())
+  }
+  messagePreProcess("The download of ", url, " does not match the ", expected$algorithm,
+                    " the server gives for it; downloading it again", verbose = verbose)
+  ## a name of its own: other processes may be downloading `url` into this folder as well
+  destFile2 <- tempfile(pattern = paste0(".again.", bn, "."), tmpdir = destinationPath)
+  on.exit(unlink(destFile2), add = TRUE)
+  again <- tryCatch(.dlGenericFetch(url, destinationPath, destFile2, bn, wasRemapped, verbose),
+                    error = function(e) e)
+  if (inherits(again, "error")) {
+    messagePreProcess("The second download of ", url, " failed (", conditionMessage(again),
+                      "); the first is kept", verbose = verbose)
+    return(invisible())
+  }
+  ## the second copy is checked against its own answer; the first one's when it gave none
+  h2 <- attr(again, "remoteHash")
+  if (is.null(h2)) h2 <- expected
+  second <- .dlDigest(destFile2, h2$algorithm)
+  if (is.na(second)) {
+    messagePreProcess("The second download of ", url, " could not be read; the first is kept",
+                      verbose = verbose)
+    return(invisible())
+  }
+  if (identical(second, tolower(h2$hash))) {
+    if (.renameOver(destFile2, destFile)) .dlNoteVerified(destFile, h2$algorithm, second)
+  } else if (identical(second, first)) {
+    .dlNoteVerified(destFile, expected$algorithm, first, kind = "twice",
+                    etag = tolower(expected$hash))
+    messagePreProcess("The ETag the server gives for ", url, " is not a content hash; ",
+                      "the file is the same on a second download, so it is kept",
+                      verbose = verbose)
+  } else {
+    ## only the copy this call examined: another process may have put a good one in its place
+    if (identical(.dlDigest(destFile, expected$algorithm), first)) unlink(destFile)
+    stop(structure(class = c("reproducibleHashMismatch", "error", "condition"), list(
+      message = paste0("The file downloaded from ", url, " does not match the ", expected$algorithm,
+                       " the server gives for it, and ", .txtHashMismatch, ". Expected ",
+                       expected$hash, ", got ", first, " and ", second, "."),
+      call = NULL)))
+  }
+  invisible()
+}
+
+## One attempt at the download of `url` to `destFile`; see dlGeneric().
+.dlGenericFetch <- function(url, destinationPath, destFile, bn, wasRemapped, verbose) {
   # Feature A: parallel ranged download. Used ONLY for URLs that the
   # `reproducible.urlRemap` hook redirected to a (Range-capable) mirror -- see
   # `wasRemapped` above. When eligible, it engages if the server advertises
@@ -1449,6 +1527,7 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
 
   messagePreProcess("Downloading ", url, " ...", verbose = verbose)
 
+  respHash <- NULL # the hash the server gives in its answer, when there is one
   needDwnFl <- TRUE # this will try download.file if no httr2 or httr2 fails
   ## The body goes to a temporary name beside `destFile` and is renamed onto it only once it is
   ## known to be complete. Written straight to `destFile`, an attempt that died part-way left a
@@ -1473,10 +1552,12 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
           connecttimeout = as.integer(getOption("reproducible.connecttimeout", 30L))[1]
         )
       ## GitHub answers 618 ("jwt:expired") when the signed redirect of a release asset has expired;
-      ## a fresh request to the same url gets a new one. httr2's default retries only 429 and 503.
+      ## a fresh request to the same url gets a new one. httr2's default retries only 429 and 503;
+      ## a 408, 500, 502 or 504 is as brief.
       req <- req |> httr2::req_retry(
         max_tries = 3L,
-        is_transient = function(resp) httr2::resp_status(resp) %in% c(429L, 503L, 618L),
+        is_transient = function(resp)
+          httr2::resp_status(resp) %in% c(408L, 429L, 500L, 502L, 503L, 504L, 618L),
         backoff = function(i) i
       )
       ua <- .dlUserAgent(i)
@@ -1558,6 +1639,7 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
         })
         if (!.renameOver(partFile, destFile))
           stop("Download of ", url, " could not be moved into place at ", destFile, call. = FALSE)
+        respHash <- tryCatch(.dlResponseHash(resp, url), error = function(e) NULL)
         needDwnFl <- FALSE
         break
       }
@@ -1577,7 +1659,60 @@ dlGeneric <- function(url, destinationPath, targetFile = NULL, applyRemap = TRUE
     }
   }
 
-  list(destFile = destFile)
+  structure(list(destFile = destFile), remoteHash = respHash)
+}
+
+## The content hash the server's answer to a GET gives (list(algorithm, hash)), or NULL when there
+## is none to check against: a Google url, an opaque ETag, or an ETag that is not the md5 of the
+## bytes received (an encoded body, which curl decodes; server-side encryption).
+.dlResponseHash <- function(resp, url) {
+  if (!grepl("^https?://", url) || isGoogleDriveURL(url) || isGoogleID(url) ||
+      isGoogleDownloadURL(url)) return(NULL)
+  h <- httr2::resp_headers(resp)
+  enc <- h[["content-encoding"]]
+  if ((!is.null(enc) && !identical(tolower(enc), "identity")) ||
+      !is.null(h[["x-amz-server-side-encryption-customer-algorithm"]]) ||
+      isTRUE(grepl("kms", h[["x-amz-server-side-encryption"]])))
+    return(NULL)
+  etag <- h[["etag"]]
+  if (length(etag) != 1L || is.na(etag) || !nzchar(etag)) return(NULL)
+  hash <- gsub('^"|"$', "", etag)
+  algo <- .classifyRemoteHashAlgo(hash)
+  if (identical(algo, "etag-opaque")) return(NULL)
+  list(algorithm = algo, hash = hash)
+}
+
+.dlDigest <- function(file, algo)
+  tolower(tryCatch(.digest(file, algo = algo, quickCheck = FALSE),
+                   error = function(e) NA_character_))
+
+## What the download check found out about a file, kept for pp_download() (which clears it): by
+## the file's size, modification time and name, which a rename or hard link into the destination
+## keeps. `kind` is "verified" (the bytes have the hash the server gave) or "twice" (they do not, but
+## a second download of the url gave the same bytes, so the ETag is not a content hash; `etag` is it).
+.dlNoteVerified <- function(file, algo, hash, kind = "verified", etag = NULL)
+  .pkgEnv[["dlVerified"]][[.dlFileKey(file)]] <-
+    list(algorithm = algo, hash = tolower(hash), kind = kind, etag = etag)
+
+.dlFileKey <- function(file)
+  paste(file.size(file), format(as.numeric(file.mtime(file)), digits = 17), basename(file),
+        sep = "|")
+
+## Make the note of `from` the note of `to`, a file made from it (by a new name).
+.dlCarryNote <- function(from, to) {
+  note <- .dlNote(from)
+  if (!is.null(note) && file.exists(to)) .pkgEnv[["dlVerified"]][[.dlFileKey(to)]] <- note
+}
+
+.dlNote <- function(file) .pkgEnv[["dlVerified"]][[.dlFileKey(file)]]
+
+## Do the bytes of `file` have `hash` (made with `algo`)? Known from the download check when it
+## was done (its digest is not repeated); digested otherwise (a resumed download, Google Drive).
+.dlIsVerified <- function(file, algo, hash) {
+  known <- .dlNote(file)
+  if (!is.null(known) && identical(known$algorithm, algo))
+    return(identical(known$hash, tolower(hash)))
+  identical(.dlDigest(file, algo), tolower(hash))
 }
 
 ## The user agent for try `i` of dlGeneric(). With the package default, only the first try sends it: some sites
@@ -2683,7 +2818,7 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
               ## below. Drop the old rows so the fresh copies are recorded rather than rejected.
               ## The stash copies are replaced too, so none is reused -- but not unlinked first:
               ## other processes read them, and a path must not go missing while they do.
-              sharedRoots <- .getDestinationPathShared()
+              sharedRoots <- .sharedPathFor(destinationPath)
               for (csfi in unique(identifyCHECKSUMStxtFile(c(destinationPath, sharedRoots))))
                 if (file.exists(csfi)) .removeChecksumsRows(csfi, drive_files$name)
               if (!is.null(sharedRoots)) {
@@ -3005,6 +3140,8 @@ dlErrorHandling <- function(failed, downloadResults, warns, messOrig, numTries, 
     }
     messCause <- if (any(grepl(.txtBrowserChallenge, c(downloadResults, messOrig), fixed = TRUE))) {
       paste0(.txtBrowserChallenge, "\n")
+    } else if (any(grepl(.txtHashMismatch, c(downloadResults, messOrig), fixed = TRUE))) {
+      "The file did not match the hash the server gives for it, twice.\n"
     } else {
       "This may be a permissions issue. Please check the url and permissions are correct.\n"
     }

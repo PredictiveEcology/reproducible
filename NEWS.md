@@ -1,8 +1,24 @@
 # reproducible (development version)
 
+## New features
+
+* `reproducible.destinationPathShared` is now used for a `destinationPath` only if a hard link from
+  the shared folder into it works. On a different filesystem it used to fall back to copying: a full
+  copy in the shared folder plus one in every `destinationPath`. Now it is skipped for that
+  `destinationPath`, with one warning per pair of folders, and the download goes only to
+  `destinationPath`. Put both on one filesystem to share downloads.
+
+* A plain-url download (`dlGeneric()`, so `prepInputs()` too) now checked against the content hash the server gives for it (an md5, sha1 or sha256 ETag in the answer to the download), unless the body is encoded or the object is server-side encrypted. A file that does not match is downloaded once more. If the second copy is the same as the first, the ETag is not a content hash (as on GitLab, Gitea and Hugging Face) and the file is kept. If the two copies differ and neither matches, it stops and names the url and both hashes, and records nothing for the file. Before, only the file size was checked.
+
 ## Bug fixes
 
 * A CacheGeo ledger with a second geometry column (e.g. a core polygon kept beside the footprint) no longer swaps its geometry. The ledger was saved as a plain data.frame, so on reading the first geometry column became the geometry; the next `CacheGeoWrite()` then replaced each row's polygon with that column and dropped it. Ledgers are now saved as `sf` objects, and ledgers saved before are read with the geometry their `sf_column` names. A ledger's file changes format at its next write, so that write uploads it once even when no row changed.
+
+* `prepInputs()`/`preProcess()` wrote the `.hash` sidecar (`md5:<hash>`, with the size) right after a download without checking the bytes against that hash. A file kept after failing its ETag check, or a resumed download, was then trusted by every later run, even if a job was killed before any other check. The digest line is now written only when the downloaded file has that digest. The one other record is the ETag alone (`etag:`), which later runs trust, and it is written only for a file the download check found identical on two downloads while the server's ETag is not its hash (as on Gitea or Hugging Face). In any other case (a resumed download onto a stale part, a size that no longer matches the server's) there is no sidecar and the next run digests the file.
+
+* A download killed part-way (SIGKILL, e.g. a Slurm time limit) left its `.reproducibleDownload_*` staging folder, with the `.part` file in it, in `destinationPath` (or in `reproducible.destinationPathShared`) for good; with 100-300 MB files and many jobs they piled up. When a download starts in a folder, those older than `reproducible.stalePartHours` (default 24) are now removed. Younger ones, other files and symlinks are left alone.
+
+* A download that gets HTTP 408, 500, 502 or 504 is retried, as it already was for 429, 503 and 618. A one-off 408 from a data host had stopped a long run.
 
 * A COG read (`prepInputs()` with `to`, `cropTo` or `maskTo` on a `.tif` URL) now sends GDAL the user agent the user set in `reproducible.useragent`, as downloads already do. NRCan's download host answers 403 to a range request without a browser user agent, so the windowed read failed and `prepInputs()` downloaded the whole file (3.4 GB for one SCANFI v3 land-cover year). The package default is not sent.
 
