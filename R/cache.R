@@ -342,7 +342,7 @@ skipCache <- function(FUN, ..., usesDots, FUNorig = NULL, functionName, useCache
   } else {
     out <- eval(FUN, envir = .callingEnv)
     ## Cache(fn) with no arguments: a function named, not a call, which the cached path calls
-    ## (`fn`, `pkg::fn`, `pkg:::fn`). Returning `fn` itself gave .testForArchiveExtract() a
+    ## (`fn`, `pkg::fn`, `pkg:::fn`, `lst$fn`, `lst[["fn"]]`). Returning `fn` itself gave .testForArchiveExtract() a
     ## function instead of the path to 7z (#713). A call whose value is a function, e.g.
     ## Cache(makeFn()), is a value and is returned as it is.
     if (is.function(out) && .isFunctionName(FUNorig)) out() else out
@@ -351,7 +351,8 @@ skipCache <- function(FUN, ..., usesDots, FUNorig = NULL, functionName, useCache
 
 .isFunctionName <- function(x) {
   is.name(x) ||
-    (is.call(x) && (identical(x[[1]], quote(`::`)) || identical(x[[1]], quote(`:::`))))
+    (is.call(x) && any(vapply(c("::", ":::", "$", "[[", "["), function(op) identical(x[[1]], as.name(op)),
+                              logical(1))))
 }
 
 
