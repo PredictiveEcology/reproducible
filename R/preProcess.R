@@ -406,9 +406,12 @@ pp_checksums_init <- function(ctx) {
   filesPreVerified <- character()
   if (length(filesToCheck)) {
     sharedRoots <- .sharedPathFor(ctx$destinationPath)
-    sidecarDirs <- unique(c(ctx$destinationPath, .sharedDirsFor(sharedRoots, ctx$archive), sharedRoots))
+    scoped <- .sharedDirsFor(sharedRoots, ctx$archive, ctx$url)
+    sidecarDirs <- unique(c(ctx$destinationPath, scoped,
+                            if (is.null(.sharedUrlKey(ctx$url))) sharedRoots))
     hasSidecar <- vapply(filesToCheck, function(f) {
-      sidecars <- .findRemoteHashSidecars(basename2(f), sidecarDirs)
+      ## with a url, only a sidecar written for that url vouches for a file (#723)
+      sidecars <- .findRemoteHashSidecars(basename2(f), sidecarDirs, url = ctx$url)
       length(sidecars) > 0L && file.exists(f) &&
         length(.trustedSidecars(sidecars, f, ctx$url, ctx$destinationPath)) > 0L
     }, FUN.VALUE = logical(1L))
@@ -420,7 +423,7 @@ pp_checksums_init <- function(ctx) {
   }
 
   inputPaths <- runChecksums(ctx$destinationPath, ctx$checkSumFilePath, filesToCheck, ctx$verbose,
-                             archive = ctx$archive)
+                             archive = ctx$archive, url = ctx$url)
 
   ctx$reproducible.inputPaths <- inputPaths$reproducible.inputPaths
   ctx$destinationPathUser     <- inputPaths$destinationPathUser
@@ -580,7 +583,8 @@ pp_resolve_needed_files <- function(ctx) {
         destinationPath  = ctx$destinationPath,
         append           = results$needChecksums >= 2L,
         verbose          = ctx$verbose,
-        archive          = ctx$archive
+        archive          = ctx$archive,
+        url              = ctx$url
       )
       ctx$needChecksums <- 0L
     }
@@ -1210,7 +1214,7 @@ pp_link_to_destination <- function(ctx) {
           hardLinkOrCopy(from, to, verbose = ctx$verbose)
           # An archive's shared dir keeps its own CHECKSUMS.txt -- the root index is
           # never consulted for archive contents -- so record what was just linked.
-          if (!isNULLorNA(ctx$archive)) {
+          if (!isNULLorNA(ctx$archive) || !is.null(.sharedUrlKey(ctx$url))) {
             linked <- to[file.exists(to)]
             if (length(linked))
               appendChecksumsTable(checkSumFilePath = identifyCHECKSUMStxtFile(riP),
@@ -1279,7 +1283,8 @@ pp_finalize <- function(ctx) {
         destinationPath  = csp,
         append           = needChecksums >= 2L,
         verbose          = ctx$verbose,
-        archive          = ctx$archive
+        archive          = ctx$archive,
+        url              = ctx$url
       )
     }
     if (!is.null(ctx$reproducible.inputPaths) && needChecksums != 3L) {
@@ -1289,7 +1294,8 @@ pp_finalize <- function(ctx) {
         destinationPath  = ctx$destinationPath,
         append           = needChecksums == 2L,
         verbose          = ctx$verbose - 1L,
-        archive          = ctx$archive
+        archive          = ctx$archive,
+        url              = ctx$url
       )
     }
   }
@@ -2555,11 +2561,58 @@ setupArchive <- function(archive, destinationPath) {
 # (one inode, 32 hardlinks across seven projects). So a request that involves an
 # archive uses its own directory inside destinationPathShared,
 # `<shared>/<archive stem>/`, holding the archive, whatever was extracted from it,
-# and their CHECKSUMS.txt. Requests for plain files keep using the shared root.
-.sharedDirsFor <- function(sharedRoots, archive) {
-  if (is.null(sharedRoots) || isNULLorNA(archive)) return(sharedRoots)
+# and their CHECKSUMS.txt.
+#
+# A file name alone does not say what a file is, either: two urls can serve different files
+# with one name (a 1 and a 3 arcmin climate tile, any `data.zip`), and a shared store keyed by
+# name gave the second url the first one's file, with no request (#723). So a request with a
+# url uses `<shared>/<stem>_<url key>/`, the key being the one its `.hash` sidecar is named
+# with. It is the url as given, before `reproducible.urlRemap`, so a mirror does not split one
+# input in two. Without a url, an archive keeps `<shared>/<archive stem>/` and a plain file
+# the shared root.
+.sharedDirsFor <- function(sharedRoots, archive, url = NULL) {
+  if (is.null(sharedRoots)) return(sharedRoots)
+  key <- .sharedUrlKey(url)
+  if (!is.null(key)) return(file.path(sharedRoots, key))
+  if (isNULLorNA(archive)) return(sharedRoots)
   stem <- tools::file_path_sans_ext(basename2(archive[1]), compression = TRUE)
   file.path(sharedRoots, stem)
+}
+
+.sharedUrlKey <- function(url) {
+  if (!is.character(url) || length(url) < 1L || is.na(url[1]) || !nzchar(url[1])) return(NULL)
+  stem <- tools::file_path_sans_ext(basename2(sub("[?#].*$", "", url[1])), compression = TRUE)
+  stem <- substr(gsub("[^A-Za-z0-9._-]+", "_", stem), 1L, 60L)
+  if (!nzchar(stem)) stem <- "url"
+  paste0(stem, "_", substr(digest::digest(url[1], algo = "xxhash64"), 1L, 8L))
+}
+
+# A shared root populated before url scoping holds a url's file flat at `<shared>/<file>`,
+# or, for an archive, at `<shared>/<archive stem>/<file>`. Either may have come from
+# another url with the same file name, which is the defect, so a copy is brought into the
+# url's dir only when a `.hash` sidecar written for this exact url is beside it and vouches
+# for it (its size). Anything else is left where it is and not used.
+.migrateIntoUrlDir <- function(sharedRoot, urlDir, url, archive, files, verbose) {
+  oldDirs <- unique(c(.sharedDirsFor(sharedRoot, archive), sharedRoot))
+  for (f in unique(basename2(files))) {
+    to <- file.path(urlDir, f)
+    if (file.exists(to)) next
+    for (od in oldDirs) {
+      from <- file.path(od, f)
+      if (!file.exists(from) || dir.exists(from)) next
+      sc <- .remoteHashFilePath(url, od, f)
+      if (!file.exists(sc)) sc <- .legacyRemoteHashFilePath(url, od, f)
+      if (!file.exists(sc) || !isTRUE(file.size(sc) > 0)) next
+      if (!length(.trustedSidecars(sc, from, url, od))) next
+      hardLinkOrCopy(from, to, verbose = verbose - 1L)
+      hardLinkOrCopy(sc, .remoteHashFilePath(url, urlDir, f), verbose = verbose - 1L)
+      appendChecksumsTable(checkSumFilePath = identifyCHECKSUMStxtFile(urlDir),
+                           filesToChecksum = to, destinationPath = urlDir,
+                           append = TRUE, verbose = verbose - 1L)
+      break
+    }
+  }
+  invisible(NULL)
 }
 
 # A shared root populated before archive scoping holds the archive flat at
@@ -2578,17 +2631,22 @@ setupArchive <- function(archive, destinationPath) {
 }
 
 runChecksums <- function(destinationPath, checkSumFilePath, filesToCheck, verbose,
-                         archive = NULL) {
+                         archive = NULL, url = NULL) {
   sharedRoots <- .sharedPathFor(destinationPath)
   if (!is.null(sharedRoots)) {
     sharedRoots <- checkPath(sharedRoots, create = TRUE)
     sharedRoots <- path.expand(sharedRoots)
   }
-  reproducible.inputPaths <- .sharedDirsFor(sharedRoots, archive)
+  reproducible.inputPaths <- .sharedDirsFor(sharedRoots, archive, url)
   if (!identical(reproducible.inputPaths, sharedRoots)) {
     reproducible.inputPaths <- checkPath(reproducible.inputPaths, create = TRUE)
-    Map(.migrateFlatArchive, sharedRoots, reproducible.inputPaths,
-        MoreArgs = list(archive = archive, verbose = verbose))
+    if (!is.null(.sharedUrlKey(url))) {
+      Map(.migrateIntoUrlDir, sharedRoots, reproducible.inputPaths,
+          MoreArgs = list(url = url, archive = archive, files = filesToCheck, verbose = verbose))
+    } else {
+      Map(.migrateFlatArchive, sharedRoots, reproducible.inputPaths,
+          MoreArgs = list(archive = archive, verbose = verbose))
+    }
   }
 
   destinationPathUser <- NULL
@@ -2697,6 +2755,10 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
 .downloadStagingDir <- function(destinationPath) {
   if (length(destinationPath) == 1L && !is.na(destinationPath) && nzchar(destinationPath)) {
     .sweepStaleDownloadParts(destinationPath)
+    ## a url's folder in the shared folder (#723): also its root, where earlier versions staged
+    sharedRoots <- .getDestinationPathShared()
+    if (length(sharedRoots) && normPath(dirname(destinationPath)) %in% normPath(sharedRoots))
+      .sweepStaleDownloadParts(dirname(destinationPath))
     d <- file.path(destinationPath, paste0(".reproducibleDownload_", rndstr(1, 8)))
     if (isTRUE(dir.create(d, recursive = TRUE, showWarnings = FALSE))) return(normPath(d))
   }
@@ -2798,7 +2860,7 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
 #' directories. Returns absolute paths of non-empty sidecars.
 #' @keywords internal
 #' @noRd
-.findRemoteHashSidecars <- function(filename, dirs) {
+.findRemoteHashSidecars <- function(filename, dirs, url = NULL) {
   if (is.null(filename) || length(filename) != 1L ||
       is.na(filename) || !nzchar(filename)) return(character())
   # Sidecars are written as `.<basename>_<urlencoded>.hash` (hidden); use
@@ -2812,6 +2874,11 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
       sidecars <- file.path(d, all[isSidecar])
       if (length(sidecars))
         sidecars <- sidecars[file.size(sidecars) > 0L]
+      if (length(sidecars) && !is.null(.sharedUrlKey(url))) {
+        mine <- normPath(c(.remoteHashFilePath(url, d, filename),
+                           .legacyRemoteHashFilePath(url, d, filename)))
+        sidecars <- sidecars[normPath(sidecars) %in% mine]
+      }
       out <- c(out, sidecars)
     }
   }
@@ -2879,7 +2946,8 @@ messageChecksummingAllFiles <- "Checksumming all files in archive"
 .stashLockKey <- function(ctx) {
   sharedRoot <- .sharedPathFor(ctx$destinationPath)
   if (is.null(sharedRoot)) return(NULL)
-  nm <- if (!isNULLorNA(ctx$archive)) basename2(ctx$archive[1]) else
+  nm <- if (!is.null(.sharedUrlKey(ctx$url))) .sharedUrlKey(ctx$url) else
+    if (!isNULLorNA(ctx$archive)) basename2(ctx$archive[1]) else
     if (!is.null(ctx$targetFile)) basename2(ctx$targetFile[1]) else
       if (!is.null(ctx$url)) basename2(ctx$url[1]) else NULL
   if (is.null(nm) || !nzchar(nm)) return(NULL)
@@ -2939,13 +3007,15 @@ messageChecksummingAllFiles <- "Checksumming all files in archive"
   if (!isTRUE(purge == 7L)) return(ctx)
 
   sharedRoots <- .sharedPathFor(ctx$destinationPath)
-  dirs <- unique(c(ctx$destinationPath, .sharedDirsFor(sharedRoots, ctx$archive)))
+  urlScoped <- !is.null(.sharedUrlKey(ctx$url))
+  dirs <- unique(c(ctx$destinationPath, .sharedDirsFor(sharedRoots, ctx$archive, ctx$url)))
   files <- .purgeRefreshFiles(ctx, dirs)
   if (!length(files)) return(ctx)
 
   paths <- unique(unlist(lapply(dirs, function(d) file.path(d, files))))
   ## an archive stashed flat, before the stash was scoped per archive, is migrated back in
-  if (!is.null(sharedRoots) && !isNULLorNA(ctx$archive))
+  ## (with a url, the copy at the root may be another url's: left alone)
+  if (!is.null(sharedRoots) && !isNULLorNA(ctx$archive) && !urlScoped)
     paths <- unique(c(paths, file.path(sharedRoots, basename2(ctx$archive[1]))))
   paths <- paths[file.exists(paths) & !dir.exists(paths)]
   if (!length(paths)) return(ctx) # nothing local to replace; the ordinary run downloads it
@@ -2977,8 +3047,9 @@ messageChecksummingAllFiles <- "Checksumming all files in archive"
   fresh <- fresh[fresh != basename(sc$checkSumFilePath)]
   csfs <- unique(identifyCHECKSUMStxtFile(c(dirs, sharedRoots)))
   csfs <- csfs[file.exists(csfs)]
-  sidecarDirs <- unique(c(dirs, sharedRoots))
-  oldSidecars <- unlist(lapply(unique(basename2(files)), .findRemoteHashSidecars, dirs = sidecarDirs))
+  sidecarDirs <- unique(c(dirs, if (!urlScoped) sharedRoots))
+  oldSidecars <- unlist(lapply(unique(basename2(files)), .findRemoteHashSidecars, dirs = sidecarDirs,
+                               url = ctx$url))
 
   if (length(fresh)) {
     for (d in dirs) {
@@ -3041,10 +3112,11 @@ messageChecksummingAllFiles <- "Checksumming all files in archive"
 }
 
 ## The copies of `files` in destinationPathShared, for messages that need to name them.
-.sharedCopiesOf <- function(files, archive = NULL, destinationPath = NULL) {
+.sharedCopiesOf <- function(files, archive = NULL, destinationPath = NULL, url = NULL) {
   sharedRoots <- .sharedPathFor(destinationPath)
   if (is.null(sharedRoots) || !length(files)) return(character())
-  dirs <- unique(c(.sharedDirsFor(sharedRoots, archive), sharedRoots))
+  dirs <- unique(c(.sharedDirsFor(sharedRoots, archive, url),
+                   if (is.null(.sharedUrlKey(url))) sharedRoots))
   p <- unlist(lapply(dirs, function(d) file.path(d, basename2(files))))
   unique(p[file.exists(p)])
 }

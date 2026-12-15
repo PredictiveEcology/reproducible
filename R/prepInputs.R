@@ -1291,7 +1291,7 @@ extractFromArchive <- function(archive,
 appendChecksumsTable <- function(checkSumFilePath, filesToChecksum,
                                  destinationPath = getOption("reproducible.destinationPath", "."),
                                  append = TRUE, verbose = getOption("reproducible.verbose", 1),
-                                 archive = NULL) {
+                                 archive = NULL, url = NULL) {
   csf <- tempfile(fileext = ".TXT")
   areAbs <- isAbsolutePath(filesToChecksum)
   if (any(!areAbs)) {
@@ -1313,7 +1313,7 @@ appendChecksumsTable <- function(checkSumFilePath, filesToChecksum,
   ## branch in downloadRemote() -- an error under the default overwrite = FALSE, and a
   ## private re-extraction that replaced the stash under overwrite = TRUE. Either way the
   ## hardlink count never climbed past 2, so every study area kept its own copy.
-  rip <- .sharedDirsFor(.sharedPathFor(destinationPath), archive)
+  rip <- .sharedDirsFor(.sharedPathFor(destinationPath), archive, url)
   checkSumFilePaths <- if (!is.null(rip)) {
     unique(c(checkSumFilePath, file.path(rip, basename(checkSumFilePath))))
   } else {

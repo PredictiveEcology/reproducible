@@ -202,6 +202,10 @@ Hard links cannot cross filesystems, so this folder must be on the same filesyst
 \code{destinationPath}. If it is not (or cannot be written), it is not used for that
 \code{destinationPath}, with a warning (once per pair of folders); downloads then go only to
 the \code{destinationPath}.
+Each url's file is kept in a folder of its own, \verb{<destinationPathShared>/<name>_<url key>/},
+so two urls whose files have the same name each get their own file. A file left flat in
+the folder by an earlier version is used only if its \code{.hash} sidecar says it came from the
+requested url; otherwise the file is downloaded again, once.
 
 \if{html}{\out{<div class="sourceCode">}}\preformatted{**Note:** the previous name for this option was `reproducible.inputPaths`; the old
 name is still accepted and will continue to work, but `reproducible.destinationPathShared` is

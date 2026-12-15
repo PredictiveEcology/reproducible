@@ -112,7 +112,7 @@ downloadFile <- function(archive, targetFile, neededFiles,
       bad <- checkSums$expectedFile[checkSums$result %in% "FAIL"]
       bad <- bad[file.exists(makeAbsolute(bad, destinationPath))]
       if (length(bad)) {
-        badPaths <- unique(normPath(c(makeAbsolute(bad, destinationPath), .sharedCopiesOf(bad, archive, destinationPath))))
+        badPaths <- unique(normPath(c(makeAbsolute(bad, destinationPath), .sharedCopiesOf(bad, archive, destinationPath, url))))
         messagePreProcess("Local cop", if (length(badPaths) > 1) "ies do" else "y does",
                           " not match CHECKSUMS.txt; downloading again to replace:\n  ",
                           paste(badPaths, collapse = "\n  "), verbose = verbose)
@@ -270,7 +270,7 @@ downloadFile <- function(archive, targetFile, neededFiles,
                                           "test on CRAN (policy: fail gracefully)"))
                   }
                   localCopies <- unique(normPath(c(makeAbsolute(fileToDownload, destinationPath),
-                                                   .sharedCopiesOf(fileToDownload, archive, destinationPath))))
+                                                   .sharedCopiesOf(fileToDownload, archive, destinationPath, url))))
                   stop(
                     "\nDownloaded version of ", normPath(fileToDownload), " from url: ", url,
                     " did not match its entry in ", checksumFile, " (checksums failed).\n",
