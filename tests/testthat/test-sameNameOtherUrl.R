@@ -9,6 +9,9 @@ nGets <- function(srv) {
 }
 
 test_that("N1: a namesake from another url replaces the file in one destinationPath (#725)", {
+  ## the sidecar that records a file's url is written by the httr2/curl download only
+  skip_if_not_installed("httr2")
+  skip_if_not_installed("curl")
   testInit("digest")
   bodyA <- charToRaw("release A\n")
   bodyB <- charToRaw(strrep("release B\n", 20))
@@ -51,6 +54,9 @@ test_that("N1: a namesake from another url replaces the file in one destinationP
 })
 
 test_that("N3: if the second url cannot be downloaded, the first url's file is still there (#725)", {
+  ## the sidecar that records a file's url is written by the httr2/curl download only
+  skip_if_not_installed("httr2")
+  skip_if_not_installed("curl")
   testInit("digest")
   bodyA <- charToRaw("release A\n")
   sA <- startTestHttpServer(bodyA, name = "data.csv", etag = '"a"')
@@ -66,6 +72,9 @@ test_that("N3: if the second url cannot be downloaded, the first url's file is s
 })
 
 test_that("N4: a namesake archive does not leave the first archive's extracted file in use (#725)", {
+  ## the sidecar that records a file's url is written by the httr2/curl download only
+  skip_if_not_installed("httr2")
+  skip_if_not_installed("curl")
   testInit("digest")
   skip_if(!nzchar(Sys.which("zip")), "zip binary not available")
   mkzip <- function(txt) {
