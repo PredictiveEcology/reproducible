@@ -12,6 +12,8 @@
 
 ## Bug fixes
 
+* A download no longer saves a host's "not found" page as a sidecar file. Looking for a raster's or shapefile's companions beside its url (`.aux.xml`, `.msk`, `.prj`, ...), a status below 400 counted as found, and NFIS answers every missing file with a redirect to an HTML "File Not Found" page that answers 200, so that page was saved under each of those names. An HTML answer now counts as missing unless an HTML file was asked for. An archive url is no longer searched for the companions of a file inside it: they come out of the archive.
+
 * `prepInputs()`/`preProcess()` wrote the `.hash` sidecar (`md5:<hash>`, with the size) right after a download without checking the bytes against that hash. A file kept after failing its ETag check, or a resumed download, was then trusted by every later run, even if a job was killed before any other check. The digest line is now written only when the downloaded file has that digest. The one other record is the ETag alone (`etag:`), which later runs trust, and it is written only for a file the download check found identical on two downloads while the server's ETag is not its hash (as on Gitea or Hugging Face). In any other case (a resumed download onto a stale part, a size that no longer matches the server's) there is no sidecar and the next run digests the file.
 
 * A download killed part-way (SIGKILL, e.g. a Slurm time limit) left its `.reproducibleDownload_*` staging folder, with the `.part` file in it, in `destinationPath` (or in `reproducible.destinationPathShared`) for good; with 100-300 MB files and many jobs they piled up. When a download starts in a folder, those older than `reproducible.stalePartHours` (default 24) are now removed. Younger ones, other files and symlinks are left alone.
