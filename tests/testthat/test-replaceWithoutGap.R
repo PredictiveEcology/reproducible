@@ -126,24 +126,27 @@ test_that("a Drive folder purge = 7 replaces the stash copies instead of unlinki
   shared <- checkPath(file.path(tmpdir, "shared"), create = TRUE)
   withr::local_options(reproducible.destinationPathShared = shared)
   writeLines("x1", file.path(src, "x.csv"))
+  folderUrl <- "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+  ## a folder's stash is its own folder in the shared folder, named from the folder url (#725)
+  stashDir <- checkPath(.sharedDirsFor(shared, NULL, folderUrl), create = TRUE)
   local_mocked_bindings(
     .driveDirRemap = function(url, ...) "https://mirror.invalid/listing/",
     .bucketDirList = function(...)
       data.frame(name = "x.csv", url = fileUrl(file.path(src, "x.csv")), stringsAsFactors = FALSE)
   )
   fetch <- function(purge = FALSE)
-    downloadRemote(url = "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+    downloadRemote(url = folderUrl,
                    archive = NULL, targetFile = NULL, checkSums = .emptyChecksumsResult,
                    fileToDownload = NULL, messSkipDownload = "", destinationPath = dest,
                    overwrite = FALSE, needChecksums = 0, .tempPath = tempdir2(rndstr(1, 6)),
                    preDigest = NULL, alsoExtract = NULL, purge = purge, verbose = 0)
   fetch()
-  file.copy(file.path(dest, "x.csv"), file.path(shared, "x.csv"))
-  reader <- startReader(file.path(shared, "x.csv"), checkPath(file.path(tmpdir, "reader"), create = TRUE))
+  file.copy(file.path(dest, "x.csv"), file.path(stashDir, "x.csv"))
+  reader <- startReader(file.path(stashDir, "x.csv"), checkPath(file.path(tmpdir, "reader"), create = TRUE))
   writeLines("x2", file.path(src, "x.csv"))
   fetch(purge = 7)
   seen <- reader$stop()
   expect_identical(seen[["missing"]], 0L)
-  expect_identical(readLines(file.path(shared, "x.csv")), "x2")
+  expect_identical(readLines(file.path(stashDir, "x.csv")), "x2")
   expect_identical(readLines(file.path(dest, "x.csv")), "x2")
 })
