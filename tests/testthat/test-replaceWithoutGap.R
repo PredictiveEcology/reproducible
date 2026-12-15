@@ -100,7 +100,7 @@ test_that("purge = 7 re-downloads without the local copies ever going missing", 
                fun = NA, useCache = FALSE, verbose = -1, ...)
   prep()
   local <- file.path(dest, "data.csv")
-  stashed <- file.path(shared, "data.csv")
+  stashed <- file.path(.sharedDirsFor(shared, NA, fileUrl(remote)), "data.csv")
   expect_true(file.exists(stashed))
 
   reader <- startReader(c(local, stashed), checkPath(file.path(tmpdir, "reader"), create = TRUE))
@@ -114,7 +114,7 @@ test_that("purge = 7 re-downloads without the local copies ever going missing", 
   expect_identical(seen[["missing"]], 0L)
   expect_identical(readLines(local), "v8")
   expect_identical(readLines(stashed), "v8")
-  expect_length(dir(c(dest, shared), pattern = "purge7", all.files = TRUE), 0L)
+  expect_length(dir(c(dest, shared, dirname(stashed)), pattern = "purge7", all.files = TRUE), 0L)
 })
 
 test_that("a Drive folder purge = 7 replaces the stash copies instead of unlinking them", {

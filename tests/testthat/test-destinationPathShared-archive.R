@@ -176,15 +176,15 @@ test_that("extracting into the shared stash keeps the copy other destinations ar
 
   shared <- checkPath(file.path(tmpdir, "shared"), create = TRUE)
   withr::local_options(reproducible.destinationPathShared = shared)
-  stashed <- file.path(shared, "arc", "arc", "arc.bin")
-  csf     <- file.path(shared, "arc", "CHECKSUMS.txt")
+  url     <- paste0("file://", file.path(src, "arc.zip"))
+  stashed <- file.path(.sharedDirsFor(shared, NA, url), "arc", "arc.bin")
+  csf     <- file.path(.sharedDirsFor(shared, NA, url), "CHECKSUMS.txt")
 
   inodes <- character()
   links  <- integer()
   for (i in 1:4) {
     dest <- checkPath(file.path(tmpdir, paste0("d", i)), create = TRUE)
-    prepInputs(url = paste0("file://", file.path(src, "arc.zip")),
-               destinationPath = dest, fun = NA, useCache = FALSE)
+    prepInputs(url = url, destinationPath = dest, fun = NA, useCache = FALSE)
     ## every destination gets its file -- the guard must not skip the placement
     expect_true(file.exists(file.path(dest, "arc", "arc.bin")))
     expect_true(file.exists(stashed))

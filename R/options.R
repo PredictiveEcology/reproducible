@@ -199,6 +199,10 @@
 #'     `destinationPath`. If it is not (or cannot be written), it is not used for that
 #'     `destinationPath`, with a warning (once per pair of folders); downloads then go only to
 #'     the `destinationPath`.
+#'     Each url's file is kept in a folder of its own, `<destinationPathShared>/<name>_<url key>/`,
+#'     so two urls whose files have the same name each get their own file. A file left flat in
+#'     the folder by an earlier version is used only if its `.hash` sidecar says it came from the
+#'     requested url; otherwise the file is downloaded again, once.
 #'
 #'     **Note:** the previous name for this option was `reproducible.inputPaths`; the old
 #'     name is still accepted and will continue to work, but `reproducible.destinationPathShared` is

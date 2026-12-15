@@ -61,10 +61,11 @@ test_that("purge = 7 replaces both copies with destinationPathShared, and only t
   prep(remote)
   prep(other)
   local <- file.path(dest, "data.csv")
-  stashed <- file.path(shared, "data.csv")
+  stashed <- file.path(.sharedDirsFor(shared, NA, purge7FileUrl(remote)), "data.csv")
   expect_true(file.exists(stashed))
   expect_identical(purge7Inode(local), purge7Inode(stashed))
-  otherPaths <- c(file.path(dest, "other.csv"), file.path(shared, "other.csv"))
+  otherPaths <- c(file.path(dest, "other.csv"),
+                  file.path(.sharedDirsFor(shared, NA, purge7FileUrl(other)), "other.csv"))
   otherInodes <- purge7Inode(otherPaths)
 
   ## a process still reading the old file

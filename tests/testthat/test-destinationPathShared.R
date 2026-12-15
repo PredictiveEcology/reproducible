@@ -227,8 +227,8 @@ test_that("P13: only inputPathsRecursive = TRUE → TRUE + deprecation", {
 # §5.2  Resolution — happy paths
 # ===========================================================================
 #
-# Strategy: file:// URL fixtures + a hand-written CHECKSUMS.txt in the shared
-# dir, so the *current* code path (.checkLocalSources) recognizes the file
+# Strategy: file:// URL fixtures + a hand-written CHECKSUMS.txt in the url's
+# folder of the shared dir (`.sharedDirsFor(shared, NA, url)`, #723), so the *current* code path (.checkLocalSources) recognizes the file
 # and hardlinks it into destinationPath. Inode comparison on POSIX is the
 # strongest assertion that no copy/download happened.
 
@@ -240,8 +240,8 @@ test_that("H1: file in destinationPathShared with matching CHECKSUMS → hardlin
   for (d in c(shared, dest, src)) dir.create(d, recursive = TRUE)
 
   fixSrc    <- makeFixture(src,    "foo.csv")          # the "remote"
-  fixShared <- makeFixture(shared, "foo.csv")          # same content → same hash
-  writeChecksumsFor(shared, fixShared)
+  fixShared <- makeFixture(.sharedDirsFor(shared, NA, fixSrc$url), "foo.csv")          # same content → same hash
+  writeChecksumsFor(.sharedDirsFor(shared, NA, fixSrc$url), fixShared)
 
   withr::local_options(list(
     reproducible.inputPaths          = shared,
@@ -298,8 +298,8 @@ test_that("H5: two destinationPathShared entries; file only in second → found"
   for (d in c(s1, s2, dest, src)) dir.create(d, recursive = TRUE)
 
   fixSrc    <- makeFixture(src, "foo.csv")
-  fixShared <- makeFixture(s2,  "foo.csv")
-  writeChecksumsFor(s2, fixShared)
+  fixShared <- makeFixture(.sharedDirsFor(s2, NA, fixSrc$url), "foo.csv")
+  writeChecksumsFor(.sharedDirsFor(s2, NA, fixSrc$url), fixShared)
 
   withr::local_options(list(reproducible.inputPaths = c(s1, s2)))
 
@@ -322,10 +322,10 @@ test_that("H6: file in both destinationPathShared entries → first wins", {
   for (d in c(s1, s2, dest, src)) dir.create(d, recursive = TRUE)
 
   fixSrc <- makeFixture(src, "foo.csv")
-  fix1   <- makeFixture(s1,  "foo.csv")
-  fix2   <- makeFixture(s2,  "foo.csv")
-  writeChecksumsFor(s1, fix1)
-  writeChecksumsFor(s2, fix2)
+  fix1   <- makeFixture(.sharedDirsFor(s1, NA, fixSrc$url), "foo.csv")
+  fix2   <- makeFixture(.sharedDirsFor(s2, NA, fixSrc$url), "foo.csv")
+  writeChecksumsFor(.sharedDirsFor(s1, NA, fixSrc$url), fix1)
+  writeChecksumsFor(.sharedDirsFor(s2, NA, fixSrc$url), fix2)
 
   withr::local_options(list(reproducible.inputPaths = c(s1, s2)))
 
@@ -677,8 +677,8 @@ test_that("B1: legacy reproducible.inputPaths still works (regression guard)", {
   for (d in c(shared, dest, src)) dir.create(d, recursive = TRUE)
 
   fixSrc    <- makeFixture(src,    "foo.csv")
-  fixShared <- makeFixture(shared, "foo.csv")
-  writeChecksumsFor(shared, fixShared)
+  fixShared <- makeFixture(.sharedDirsFor(shared, NA, fixSrc$url), "foo.csv")
+  writeChecksumsFor(.sharedDirsFor(shared, NA, fixSrc$url), fixShared)
 
   withr::local_options(list(reproducible.inputPaths = shared))
 
@@ -716,8 +716,8 @@ test_that("I1+I2: Cache(prepInputs(...)) — cold uses destinationPathShared; wa
   for (d in c(shared, dest, src, cache)) dir.create(d, recursive = TRUE)
 
   fixSrc    <- makeFixture(src,    "foo.csv")
-  fixShared <- makeFixture(shared, "foo.csv")
-  writeChecksumsFor(shared, fixShared)
+  fixShared <- makeFixture(.sharedDirsFor(shared, NA, fixSrc$url), "foo.csv")
+  writeChecksumsFor(.sharedDirsFor(shared, NA, fixSrc$url), fixShared)
 
   withr::local_options(list(
     reproducible.inputPaths = shared,
@@ -755,7 +755,7 @@ fetchTwice <- function(shared, dest1, dest2, src) {
     })
   one(dest1)
   one(dest2)
-  list(warns = grep("different filesystem", warns, value = TRUE))
+  list(warns = grep("different filesystem", warns, value = TRUE), url = fix$url)
 }
 
 test_that("X1: shared folder on the same filesystem is used; destinationPaths hard-link to it", {
@@ -767,9 +767,10 @@ test_that("X1: shared folder on the same filesystem is used; destinationPaths ha
   withr::local_options(list(reproducible.destinationPathShared = shared))
   res <- fetchTwice(shared, d1, d2, src)
   expect_length(res$warns, 0L)
-  expect_true(file.exists(file.path(shared, "foo.csv")))
-  expect_true(isTRUE(sameInode(file.path(d1, "foo.csv"), file.path(shared, "foo.csv"))))
-  expect_true(isTRUE(sameInode(file.path(d2, "foo.csv"), file.path(shared, "foo.csv"))))
+  stashed <- file.path(.sharedDirsFor(shared, NA, res$url), "foo.csv")
+  expect_true(file.exists(stashed))
+  expect_true(isTRUE(sameInode(file.path(d1, "foo.csv"), stashed)))
+  expect_true(isTRUE(sameInode(file.path(d2, "foo.csv"), stashed)))
 })
 
 expectSharedSkipped <- function(shared, d1, d2, src) {
@@ -876,8 +877,8 @@ test_that("Q1: 10k unrelated files in shared, recursive=FALSE → fast lookup", 
   for (i in seq_len(10000))
     file.create(file.path(shared, sprintf("noise_%05d.bin", i)))
   fixSrc    <- makeFixture(src,    "foo.csv")
-  fixShared <- makeFixture(shared, "foo.csv")
-  writeChecksumsFor(shared, fixShared)
+  fixShared <- makeFixture(.sharedDirsFor(shared, NA, fixSrc$url), "foo.csv")
+  writeChecksumsFor(.sharedDirsFor(shared, NA, fixSrc$url), fixShared)
 
   withr::local_options(list(reproducible.inputPaths = shared))
 
@@ -1296,8 +1297,8 @@ test_that("C5: deleted local file + stale sidecar + file in destinationPathShare
   for (d in c(shared, dest, src)) dir.create(d, recursive = TRUE)
 
   fixSrc    <- makeFixture(src,    "foo.csv")
-  fixShared <- makeFixture(shared, "foo.csv")             # same content/hash
-  writeChecksumsFor(shared, fixShared)
+  fixShared <- makeFixture(.sharedDirsFor(shared, NA, fixSrc$url), "foo.csv")             # same content/hash
+  writeChecksumsFor(.sharedDirsFor(shared, NA, fixSrc$url), fixShared)
 
   # Plant a sidecar that records the (correct) hash, but leave dest/foo.csv
   # itself absent — the user manually deleted it.
@@ -1407,15 +1408,17 @@ test_that("A1: two archives with the same inner path each deliver their own file
   expect_identical(readLines(file.path(destA, inner)), "tile34")
   expect_identical(readLines(file.path(destB, inner)), "tile55")
 
-  # nothing extracted lands flat in the shared root; each archive has its own dir
+  # nothing extracted lands flat in the shared root; each archive's url has its own dir
+  dirA <- .sharedDirsFor(shared, NA, toFileUrl(zipA))
+  dirB <- .sharedDirsFor(shared, NA, toFileUrl(zipB))
   expect_false(file.exists(file.path(shared, inner)))
-  expect_true(file.exists(file.path(shared, "34_MSY_1990", "34_MSY_1990.zip")))
-  expect_true(file.exists(file.path(shared, "55_MSY_1990", "55_MSY_1990.zip")))
-  expect_true(file.exists(file.path(shared, "55_MSY_1990", inner)))
-  expect_identical(readLines(file.path(shared, "55_MSY_1990", inner)), "tile55")
+  expect_true(file.exists(file.path(dirA, "34_MSY_1990.zip")))
+  expect_true(file.exists(file.path(dirB, "55_MSY_1990.zip")))
+  expect_true(file.exists(file.path(dirB, inner)))
+  expect_identical(readLines(file.path(dirB, inner)), "tile55")
 })
 
-test_that("A2: legacy flat shared root: archive is migrated and reused, flat extracted file is not", {
+test_that("A2: legacy flat shared root: archive vouched for by this url's sidecar is migrated and reused, flat extracted file is not", {
   testInit("digest")
   skip_if(!nzchar(Sys.which("zip")), "zip binary not available")
   shared <- normPath(file.path(tmpdir, "shared"))
@@ -1442,15 +1445,75 @@ test_that("A2: legacy flat shared root: archive is migrated and reused, flat ext
   withr::local_options(list(reproducible.destinationPathShared = shared))
 
   # The url points at a file that no longer exists: the only way to succeed is to
-  # reuse the archive already in the shared store.
+  # reuse the archive already in the shared store. Only a sidecar written for this url
+  # says the flat archive came from it (#723).
   gone <- file.path(src, "not_here_55_MSY_1990.zip")
+  makeRemoteHashFile(toFileUrl(gone), shared, "55_MSY_1990.zip",
+                     digest::digest(file = zipB, algo = "md5"), algorithm = "md5", write = TRUE,
+                     size = file.size(zipB))
   capture.output(type = "output",
     preProcess(url = toFileUrl(gone), archive = "55_MSY_1990.zip", targetFile = inner,
                destinationPath = destB, fun = NA, verbose = -1))
 
   expect_identical(readLines(file.path(destB, inner)), "tile55")
-  expect_true(file.exists(file.path(shared, "55_MSY_1990", "55_MSY_1990.zip")))
-  expect_true(file.exists(file.path(shared, "55_MSY_1990", inner)))
+  dirB <- .sharedDirsFor(shared, NA, toFileUrl(gone))
+  expect_true(file.exists(file.path(dirB, "55_MSY_1990.zip")))
+  expect_true(file.exists(file.path(dirB, inner)))
   # the poisoned flat file is left alone, and was not used
   expect_identical(readLines(file.path(shared, inner)), "tile34")
+})
+
+## #723: a file's name does not say which url it came from. Two urls whose files share a name
+## (a 1 and a 3 arcmin climate tile, any `data.zip`) each get their own file, plain or archive,
+## and a copy left flat in the shared root by an earlier version is not handed to another url.
+test_that("U1: two urls with the same file name each get their own file (#723)", {
+  testInit("digest")
+  skip_if(!nzchar(Sys.which("zip")), "zip binary not available")
+  shared <- normPath(file.path(tmpdir, "shared"))
+  srcA <- normPath(file.path(tmpdir, "srcA")); srcB <- normPath(file.path(tmpdir, "srcB"))
+  for (d in c(shared, srcA, srcB)) dir.create(d, recursive = TRUE)
+  withr::local_options(list(reproducible.destinationPathShared = shared))
+  pp <- function(url, d, ...)
+    capture.output(type = "output",
+                   preProcess(url = url, destinationPath = d, fun = NA, verbose = -1, ...))
+
+  ## a plain file (archive = NA, as climateData asks for its tiles)
+  fA <- makeFixture(srcA, "data.csv", "release A\n")
+  fB <- makeFixture(srcB, "data.csv", "release B\n")
+  dA <- file.path(tmpdir, "pA"); dB <- file.path(tmpdir, "pB")
+  pp(fA$url, dA, targetFile = "data.csv", archive = NA)
+  pp(fB$url, dB, targetFile = "data.csv", archive = NA)
+  expect_identical(readLines(file.path(dA, "data.csv")), "release A")
+  expect_identical(readLines(file.path(dB, "data.csv")), "release B")
+  ## and again, from the shared folder: each url still gets its own
+  dA2 <- file.path(tmpdir, "pA2")
+  pp(fA$url, dA2, targetFile = "data.csv", archive = NA)
+  expect_identical(readLines(file.path(dA2, "data.csv")), "release A")
+
+  ## an archive with the same name from two urls
+  zA <- makeZipFixture(srcA, "data.zip", "a.txt", "zip A\n")
+  zB <- makeZipFixture(srcB, "data.zip", "a.txt", "zip B\n")
+  zdA <- file.path(tmpdir, "zA"); zdB <- file.path(tmpdir, "zB")
+  pp(toFileUrl(zA), zdA, targetFile = "a.txt")
+  pp(toFileUrl(zB), zdB, targetFile = "a.txt")
+  expect_identical(readLines(file.path(zdA, "a.txt")), "zip A")
+  expect_identical(readLines(file.path(zdB, "a.txt")), "zip B")
+})
+
+test_that("U2: a flat copy in the shared root is not used for a url it was not downloaded from (#723)", {
+  testInit("digest")
+  shared <- normPath(file.path(tmpdir, "shared"))
+  src <- normPath(file.path(tmpdir, "src"))
+  for (d in c(shared, src)) dir.create(d, recursive = TRUE)
+  ## the layout an earlier version left: another url's data.csv flat in the root, indexed
+  flat <- makeFixture(shared, "data.csv", "someone else's\n")
+  writeChecksumsFor(shared, flat)
+  mine <- makeFixture(src, "data.csv", "mine\n")
+  withr::local_options(list(reproducible.destinationPathShared = shared))
+  d <- file.path(tmpdir, "p")
+  capture.output(type = "output",
+                 preProcess(url = mine$url, targetFile = "data.csv", archive = NA,
+                            destinationPath = d, fun = NA, verbose = -1))
+  expect_identical(readLines(file.path(d, "data.csv")), "mine")
+  expect_identical(readLines(flat$path), "someone else's") # left alone
 })
