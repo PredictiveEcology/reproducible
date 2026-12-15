@@ -39,7 +39,7 @@ test_that("useCache = TRUE is unchanged by the bypass fix", {
 ## Cache(fn), a function with no arguments, calls fn() when caching is on. With useCache = FALSE
 ## skipCache() returned fn itself, so .testForArchiveExtract() got a function instead of the path
 ## to 7z, and prepInputs() could not read any archive over 2 GB (#713).
-test_that("useCache = FALSE calls a function given with no arguments, as caching does (#713)", {
+test_that("Cache calls a function named with no arguments, and returns a call's value as it is, with or without caching (#713)", {
   testInit(opts = list(reproducible.useMemoise = FALSE))
   f <- function() 42
   factory <- function() function() "made"
@@ -48,10 +48,14 @@ test_that("useCache = FALSE calls a function given with no arguments, as caching
     bare = Cache(f, userTags = "a", cachePath = tmpCache),
     ns = Cache(base::Sys.getpid, cachePath = tmpCache),
     nsInternal = Cache(reproducible:::.archiveExtractBinary, cachePath = tmpCache),
+    dollar = Cache(lst$fn, cachePath = tmpCache),
+    sqBr = Cache(lst[["fn"]], cachePath = tmpCache),
     ## a call whose value is a function: that value, not called
     factory = Cache(factory(), cachePath = tmpCache)
   )
+  lst <- list(fn = function() 7)
   on <- lapply(forms(), function(x) { attributes(x) <- NULL; x })
+  onAgain <- forms() # the second time, from the cache
   withr::with_options(list(reproducible.useCache = FALSE), off <- forms())
 
   expect_identical(off$bare, 42)
@@ -59,6 +63,15 @@ test_that("useCache = FALSE calls a function given with no arguments, as caching
   expect_identical(off$nsInternal, .archiveExtractBinary())
   expect_true(is.function(off$factory))
   expect_identical(off$factory(), "made")
-  ## the same results as with caching on
-  for (nm in c("bare", "ns")) expect_identical(off[[nm]], on[[nm]], info = nm)
+  expect_identical(off$dollar, 7)
+  expect_identical(off$sqBr, 7)
+  ## the same results as with caching on, first run and from the cache
+  for (nm in c("bare", "ns", "dollar", "sqBr")) {
+    expect_identical(off[[nm]], on[[nm]], info = nm)
+    expect_identical(off[[nm]], c(onAgain[[nm]]), info = nm)
+  }
+  for (res in list(on$factory, onAgain$factory)) {
+    expect_true(is.function(res))
+    expect_identical(res(), "made")
+  }
 })
