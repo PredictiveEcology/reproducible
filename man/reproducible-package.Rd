@@ -72,6 +72,8 @@ Other contributors:
   \item Tati Micheletti \email{tati.micheletti@gmail.com} (\href{https://orcid.org/0000-0003-4838-8342}{ORCID}) [contributor]
   \item Ceres Barros \email{ceres.barros@ubc.ca} (\href{https://orcid.org/0000-0003-4036-977X}{ORCID}) [contributor]
   \item Ian Eddy \email{ian.eddy@nrcan-rncan.gc.ca} (\href{https://orcid.org/0000-0001-7397-2116}{ORCID}) [contributor]
+  \item Gábor Csárdi (Author of the filelock package, whose C code (src/) is included; see inst/COPYRIGHTS) [contributor]
+  \item Posit Software, PBC (Copyright holder of the filelock C code (src/); see inst/COPYRIGHTS) [copyright holder]
   \item His Majesty the King in Right of Canada, as represented by the Minister of Natural Resources Canada [copyright holder]
 }
 

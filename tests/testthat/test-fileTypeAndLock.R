@@ -44,7 +44,6 @@ test_that(".guessFileExtension returns NULL rather than erroring on the Windows 
 })
 
 test_that("lockFile takes a lock on the file-backed backend", {
-  skip_if_not_installed("filelock")
   testInit()
 
   withr::local_options(reproducible.useDBI = FALSE)
@@ -54,19 +53,18 @@ test_that("lockFile takes a lock on the file-backed backend", {
 
   ## A real lock object comes back, and the lock file is named for the cacheId,
   ## so two processes computing DIFFERENT cacheIds never block each other.
-  expect_s3_class(lock, "filelock_lock")
+  expect_s3_class(lock, "reproducible_lock")
   expect_true(any(grepl("abc123", dir(CacheStorageDir(cp)))))
 
   ## The storage dir is created if absent -- lockFile is called before anything
   ## else has necessarily written there.
   expect_true(dir.exists(CacheStorageDir(cp)))
 
-  filelock::unlock(lock)
+  .unlockFile(lock)
 })
 
 test_that("lockFile takes a real lock under the DBI backend too", {
   skip_if_not_installed("RSQLite")
-  skip_if_not_installed("filelock")
   testInit()
 
   withr::local_options(reproducible.useDBI = TRUE)
@@ -79,15 +77,14 @@ test_that("lockFile takes a real lock under the DBI backend too", {
   ## both miss, both compute, and both then write their result. Deduplicating the
   ## COMPUTE is what this per-key lock is for, so it is needed under both backends.
   lock <- lockFile(cp, "abc123")
-  expect_s3_class(lock, "filelock_lock")
+  expect_s3_class(lock, "reproducible_lock")
   expect_true(any(grepl("abc123", dir(CacheStorageDir(cp)))))
-  filelock::unlock(lock)
+  .unlockFile(lock)
 })
 
 test_that("concurrent tag writes to one entry lose none of them", {
   skip_on_os("windows")
   skip_on_cran()
-  skip_if_not_installed("filelock")
   withr::local_options(reproducible.useDBI = FALSE)
   cp <- withr::local_tempdir()
   id <- "concurrent1"
@@ -127,24 +124,23 @@ test_that("concurrent tag writes to one entry lose none of them", {
   expect_equal(sum(startsWith(tags$tagKey, "writer")), nProc * nEach)
 })
 
-## filelock's main branch (and the PredictiveEcology fork) says "Can't open lock file", 1.0.3 says
+## .lockFile() (like filelock's main branch) says "Can't open lock file", CRAN filelock 1.0.3 says
 ## "Cannot open lock file"; acquireLockFile() matched only the second, so with the first an
 ## inaccessible or fd-starved lock file stopped the job instead of being retried.
 test_that("acquireLockFile() retries an unopenable lock file under either filelock wording", {
-  skip_if_not_installed("filelock")
   testInit()
-  lockFn <- filelock::lock
+  lockFn <- .lockFile
   for (wording in c("Can't open lock file `%s`: Too many open files.",
                     "Cannot open lock file: Too many open files")) {
     lp <- file.path(tmpdir, paste0(basename(tempfile()), ".lock"))
     tries <- 0L
-    testthat::local_mocked_bindings(lock = function(path, ...) {
+    testthat::local_mocked_bindings(.lockFile = function(path, ...) {
       tries <<- tries + 1L
       if (tries == 1L) stop(sprintf(wording, path)) else lockFn(path, ...)
-    }, .package = "filelock")
+    })
     lck <- acquireLockFile(lp, verbose = -1)
-    expect_s3_class(lck, "filelock_lock")
+    expect_s3_class(lck, "reproducible_lock")
     expect_identical(tries, 2L)
-    filelock::unlock(lck)
+    .unlockFile(lck)
   }
 })

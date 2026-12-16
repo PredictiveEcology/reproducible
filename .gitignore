@@ -55,3 +55,6 @@ reproducible_*.tar.gz
 
 # aider AI assistant scratch files
 .aider*
+src/*.o
+src/*.so
+src/*.dll

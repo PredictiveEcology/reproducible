@@ -27,6 +27,7 @@ S3method(postProcess,default)
 S3method(postProcess,list)
 S3method(print,CacheGeoLedger)
 S3method(print,cacheDryRun)
+S3method(print,reproducible_lock)
 S3method(print,whyNoCacheHit)
 S3method(projectInputs,default)
 S3method(unmakeMemoisable,default)
@@ -261,3 +262,4 @@ importFrom(utils,
   unzip,
   write.table
 )
+useDynLib(reproducible, .registration = TRUE, .fixes = "c_")

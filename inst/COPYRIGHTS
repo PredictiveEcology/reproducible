@@ -1,0 +1,31 @@
+The files in src/ and R/lockfile.R are derived from the 'filelock' package
+(https://github.com/r-lib/filelock), Copyright (c) 2025 filelock authors
+(Gabor Csardi; Posit Software, PBC), MIT licence:
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+  associated documentation files (the "Software"), to deal in the Software without restriction,
+  including without limitation the rights to use, copy, modify, merge, publish, distribute,
+  sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all copies or
+  substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+  NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+  DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+  OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Vendored files, from the PredictiveEcology fork of filelock, version 1.0.3.9002
+(https://github.com/PredictiveEcology/filelock):
+  src/init.c, src/lockfile.h (filelock.h), src/lockfile-unix.c (filelock-unix.c),
+  src/lockfile-windows.c (filelock-windows.c), src/locklist.c, src/utf8.c, src/Makevars,
+  src/Makevars.win, and R/lockfile.R (from R/package.R and R/assertions.R).
+Routines and the lock class are renamed from filelock_* to reproducible_*.
+
+Changes in those files that are not in CRAN filelock 1.0.3:
+  - Descriptors are closed on every failed lock attempt (r-lib/filelock#58, by the filelock authors).
+  - unlock(remove = TRUE) deletes the lock file of an exclusive lock, and lock() checks that the file
+    it locked is still the one at the path (PredictiveEcology).
+When a CRAN release of filelock has both, remove src/ and R/lockfile.R, and import filelock again.
