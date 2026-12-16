@@ -2834,11 +2834,13 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
               ## below. Drop the old rows so the fresh copies are recorded rather than rejected.
               ## The stash copies are replaced too, so none is reused -- but not unlinked first:
               ## other processes read them, and a path must not go missing while they do.
-              sharedRoots <- .sharedPathFor(destinationPath)
-              for (csfi in unique(identifyCHECKSUMStxtFile(c(destinationPath, sharedRoots))))
+              ## The folder's stash is the folder's own directory in the shared folder, keyed by the
+              ## folder url as for a file (#725); a flat copy at the root may be another folder's.
+              sharedDirs <- .sharedDirsFor(.sharedPathFor(destinationPath), archive, url)
+              for (csfi in unique(identifyCHECKSUMStxtFile(c(destinationPath, sharedDirs))))
                 if (file.exists(csfi)) .removeChecksumsRows(csfi, drive_files$name)
-              if (!is.null(sharedRoots)) {
-                stashed <- file.path(sharedRoots, drive_files$name)
+              if (!is.null(sharedDirs)) {
+                stashed <- file.path(sharedDirs, drive_files$name)
                 stashToReplace <- stashed[normPath(stashed) != normPath(file.path(destinationPath, drive_files$name)) &
                                             file.exists(stashed)]
               }
@@ -2859,6 +2861,7 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
         } else {
           if (isTRUE(isDirectory(url, mustExist = FALSE, probe = TRUE, verbose = verbose))) { # a folder
             if (.requireNamespace("httr") && .requireNamespace("curl")) {
+              folderUrl <- url # the key of the folder's stash, as preProcess() sees it (#725)
               if (!grepl("/$", url)) url <- paste0(url, "/")
               dirListing <- .dirListingUrls(.readUrlLines(url), url)
               filenames <- names(dirListing)
@@ -2889,7 +2892,8 @@ downloadRemote <- function(url, archive, targetFile, checkSums, dlFun = NULL,
               # now that we have filenames; need to checksum
               urls <- unname(dirListing)
 
-              checkSums <- runChecksums(destinationPath, checkSumFilePath = destinationPath, filenames, verbose)
+              checkSums <- runChecksums(destinationPath, checkSumFilePath = destinationPath, filenames, verbose,
+                                      url = folderUrl)
               checkSums <- checkSums$checkSums[expectedFile %in% filenames]
               checkSums <- checkSums[data.table(expectedFile = basename2(filenames)), on = "expectedFile"]
               missingNeededFiles <- missingFiles(filenames, checkSums, destinationPath)
