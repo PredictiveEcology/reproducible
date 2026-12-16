@@ -1769,8 +1769,10 @@ test_that("options inputPaths", {
       verbose = 2
     )
   })
-  expect_true(sum(grepl(paste0("Hardlinked", ".*:"), mess1)) == 1,
-              info = paste(mess1, collapse = ""))
+  ## One link into destinationPath. A url's download in the shared folder (inputPaths) is first
+  ## moved into that url's subfolder (#723); those links print no paths at this verbose level.
+  expect_true(sum(grepl(whPointsToMessForGrep, mess1)) == 1)
+  expect_true(sum(grepl(paste0(file.path(tmpCache, theFile), ".+which point"), mess1)) == 1)
 
   ## Now two folders - file not in destinationPath, not in 1st inputPaths, but yes 2nd
   ##   should hardlink from 2nd IP to destinationPath, make sure CHECKSUMS.txt is correct in both
@@ -1842,6 +1844,8 @@ test_that("options inputPaths", {
   )
 
   withr::local_options("reproducible.inputPaths" = tmpdir)
+  ## where a download lands in the shared folder: a url gets its own subfolder (#723)
+  ipDir <- if (useGADM) tmpdir else .sharedDirsFor(tmpdir, NA, url2)
   tmpdir2 <- file.path(tmpdir, rndstr(1, 5))
   if (useGADM) {
     ## testInit() made a new, empty tmpdir, so this needs the GADM server again; it may have gone
@@ -1882,7 +1886,7 @@ test_that("options inputPaths", {
   ## Have file in inputPath, not in destinationPath
   unlink(file.path(tmpdir2, theFile))
   expect_false(file.exists(file.path(tmpdir2, theFile))) # FALSE -- confirm previous line
-  expect_true(file.exists(file.path(tmpdir, theFile))) # TRUE b/c is in getOption('reproducible.inputPaths')
+  expect_true(file.exists(file.path(ipDir, theFile))) # TRUE b/c is in getOption('reproducible.inputPaths')
   tmpdir2 <- file.path(tmpdir, rndstr(1, 5))
   url_2 = if (!useGADM) url2 else f$url
   targetFile_2 = if (useGADM) theFile else f$targetFile
@@ -1910,8 +1914,8 @@ test_that("options inputPaths", {
   expect_true(sum(grepl(paste0(basename(tmpdir2)), mess1)) %in% 2:3) # it is now in tmpdir2, i.e., the destinationPath
 
   ## Have file in destinationPath, not in inputPath
-  unlink(file.path(tmpdir, theFile))
-  expect_false(file.exists(file.path(tmpdir, theFile))) # FALSE -- confirm previous line
+  unlink(file.path(ipDir, theFile))
+  expect_false(file.exists(file.path(ipDir, theFile))) # FALSE -- confirm previous line
   expect_true(file.exists(file.path(tmpdir2, theFile))) # TRUE b/c is in getOption('reproducible.inputPaths')
   url_2 = if (!useGADM) url2 else f$url
   targetFile_2 = if (useGADM) theFile else f$targetFile
@@ -1938,9 +1942,9 @@ test_that("options inputPaths", {
   # expect_true(sum(grepl(paste0("Hardlinked.*",basename(tmpdir2)), mess1)) == 1) # it is now in tmpdir2, i.e., the destinationPath
 
   ## Try with inputPaths == destinationPath
-  unlink(file.path(tmpdir, theFile))
+  unlink(file.path(c(tmpdir, ipDir), theFile))
   unlink(file.path(tmpdir2, theFile))
-  expect_false(file.exists(file.path(tmpdir, theFile))) # FALSE -- confirm previous line
+  expect_false(any(file.exists(file.path(c(tmpdir, ipDir), theFile)))) # FALSE -- confirm previous line
   expect_false(file.exists(file.path(tmpdir2, theFile))) # TRUE b/c is in getOption('reproducible.inputPaths')
   withr::local_options("reproducible.inputPaths" = tmpdir)
   url_2 = if (!useGADM) url2 else f$url
@@ -1969,7 +1973,11 @@ test_that("options inputPaths", {
   expect_true(is(test1, objType) || is(test1, "SpatVector"))
   test11 <- grep(hardlinkOrSymlinkMessagePrefixForGrep, mess1, value = TRUE)
   test11 <- grep(tmpdir, test11, invert = TRUE)
-  expect_true(length(test11) == 0) # no link made b/c identical dir
+  ## no link made b/c identical dir; but a url's download sits in its own subfolder (#723),
+  ## so it is linked from there up into destinationPath
+  expect_true(length(test11) == if (useGADM) 0 else 1)
+  if (!useGADM)
+    expect_true(sum(grepl(paste0(file.path(tmpdir, theFile), ".+which point.+", ipDir), mess1)) == 1)
   expect_true(sum(grepl(paste0("Hardlinked.*", basename(tmpdir2)), mess1)) == 0) # no link made b/c identical dir
 })
 
