@@ -54,6 +54,7 @@ test_that("a Cache() hit updates the accessed tag in the DBI backend without add
 
 test_that("withLockFile(exclusive = FALSE): two readers hold the tag lock together; a writer waits", {
   skip_on_cran()
+  skip_on_os("windows") # parallel::mcparallel() forks, which Windows cannot do
   skip_if_not_installed("parallel")
   testInit()
   lf <- CacheTagLockFile(tmpCache, "abc")
