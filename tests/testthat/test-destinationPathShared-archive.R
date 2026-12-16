@@ -51,7 +51,6 @@ test_that("destinationPathShared links archive-derived files across destinations
 test_that("concurrent consumers of one archive converge on one inode in the shared stash", {
   skip_on_cran()
   skip_on_ci()
-  skip_if_not_installed("filelock")
   testInit()
 
   ## Filling destinationPathShared for one input is a multi-step transaction -- read

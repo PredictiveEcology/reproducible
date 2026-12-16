@@ -68,7 +68,6 @@ test_that("a cold key is computed once, not once per worker, on both backends", 
 
 test_that("useCache = 'overwrite' keeps the entry's lock file while the function runs", {
   skip_on_cran()
-  skip_if_not_installed("filelock")
   testInit()
 
   lockFilesDuring <- function(...) {

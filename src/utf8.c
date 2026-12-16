@@ -1,0 +1,42 @@
+
+#include <R.h>
+#include <windows.h>
+
+#include "lockfile.h"
+
+void reproducible__error(const char *str, const char *path, DWORD errorcode);
+
+int reproducible__utf8_to_utf16_alloc(const char* s, WCHAR** ws_ptr) {
+  int ws_len, r;
+  WCHAR* ws;
+
+  ws_len = MultiByteToWideChar(
+    /* CodePage =       */ CP_UTF8,
+    /* dwFlags =        */ 0,
+    /* lpMultiByteStr = */ s,
+    /* cbMultiByte =    */ -1,
+    /* lpWideCharStr =  */ NULL,
+    /* cchWideChar =    */ 0);
+
+  if (ws_len <= 0) {
+    reproducible__error("convert UTF-8 file name to wide character", s,
+		    GetLastError());
+  }
+
+  ws = (WCHAR*) R_alloc(ws_len, sizeof(WCHAR));
+
+  r = MultiByteToWideChar(
+    /* CodePage =       */ CP_UTF8,
+    /* dwFlags =        */ 0,
+    /* lpMultiByteStr = */ s,
+    /* cbMultiBytes =   */ -1,
+    /* lpWideCharStr =  */ ws,
+    /* cchWideChar =    */ ws_len);
+
+  if (r != ws_len) {
+    error("Can't interpret UTF-8 file name `%s`.", s);
+  }
+
+  *ws_ptr = ws;
+  return 0;
+}

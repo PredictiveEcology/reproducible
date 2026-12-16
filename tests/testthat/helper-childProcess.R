@@ -1,6 +1,6 @@
 ## The first lines of a script run by a separate R process, loading the reproducible under test.
 ## Separate processes, not forked children: a fork shares too much of its parent to exercise a race
-## between processes, and it inherits filelock's record of the parent's locks.
+## between processes, and it inherits the parent's record of its locks.
 ## Under devtools/pkgload the installed reproducible is not the one being tested, and a fresh child
 ## process would silently load the installed one -- so the child loads the same source tree the
 ## parent did. An installed package has R/reproducible.rdb where a source tree has R/*.R; that is
