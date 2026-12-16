@@ -16,6 +16,9 @@ jobs:
     uses: PredictiveEcology/actions/.github/workflows/R-CMD-check.yaml@main
     secrets: inherit
     with:
+      # A merge into development runs only ubuntu-latest (release): the code already
+      # passed the full matrix on its pull request. Saves runners.
+      reduced-matrix-on-push-to: development
       # A Postgres server on the ubuntu-latest (release) leg: tests/test-all.R runs the cache tests against it.
       # Only on pushes to development (i.e. merges), not on PRs, to save runner time.
       postgres: ${{ github.event_name == 'push' && github.ref == 'refs/heads/development' }}
