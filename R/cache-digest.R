@@ -163,8 +163,10 @@ userTagsListToDT <- function(cache_key, userTagsList) {
 
 .addTagsRepoAccessedTime <- function(cache_key, cachePath = cachePath,
                                      cacheSaveFormat = getOption("reproducible.cacheSaveFormat")) {
-  .addTagsRepo(cacheId = cache_key, tagKey = "accessed", tagValue = sysTimeForCacheToChar()
-               , cacheSaveFormat = cacheSaveFormat, cachePath = cachePath)
+  ## one `accessed` row per entry, updated in place (it was appended on every hit, so the tag file of
+  ## a much reused entry grew without limit and each hit rewrote all of it)
+  .updateTagsRepo(cacheId = cache_key, tagKey = "accessed", tagValue = sysTimeForCacheToChar(),
+                  add = TRUE, cacheSaveFormat = cacheSaveFormat, cachePath = cachePath)
 }
 
 

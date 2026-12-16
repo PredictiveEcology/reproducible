@@ -275,8 +275,9 @@ acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("repro
 }
 
 ## Evaluate `expr` holding the lock on `lock_path`; it is released when this returns.
-withLockFile <- function(lock_path, expr, verbose = getOption("reproducible.verbose")) {
-  locked <- acquireLockFile(lock_path, verbose = verbose)
+## `exclusive = FALSE` is for `expr` that only reads: any number of readers hold the lock together.
+withLockFile <- function(lock_path, expr, verbose = getOption("reproducible.verbose"), exclusive = TRUE) {
+  locked <- acquireLockFile(lock_path, verbose = verbose, exclusive = exclusive)
   on.exit(releaseLockFile(locked), add = TRUE)
   force(expr)
 }
