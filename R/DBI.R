@@ -634,7 +634,8 @@ dbConnectAll <- function(drv = getDrv(getOption("reproducible.drv", NULL)),
 #' @details
 #' - If `useDBI()` returns `TRUE`, the tag update is performed in the database table.
 #' - If no rows are affected and `add = TRUE`, the tag is inserted using `.addTagsRepo()`.
-#' - For file-based caches, the function modifies the tag in the corresponding metadata file.
+#' - For file-based caches, the function modifies the tag in the corresponding metadata file. The tag
+#'   is left as one row: any other rows with the same `tagKey` for that `cacheId` are removed.
 #'
 #' @return `NULL` (invisibly). Called for its side effects.
 #'
@@ -710,12 +711,14 @@ dbConnectAll <- function(drv = getDrv(getOption("reproducible.drv", NULL)),
                         cacheId = cacheId, cachePath = cachePath, # in case it needs swapCacheFormat
                         drv = drv, conn = conn, verbose = verbose)
         tk <- tagKey
-        alreadyThere <- sum(dt3$tagKey == tk & dt3$cacheId == cacheId)
-        if (add && alreadyThere == 0) {
+        rows <- which(dt3$tagKey == tk & dt3$cacheId == cacheId)
+        if (add && length(rows) == 0) {
           dt3 <- rbindlist(list(dt3, dt), fill = TRUE)
         } else {
-          set(dt3, which(dt3$tagKey == tk & dt3$cacheId == cacheId), "tagValue", dt$tagValue)
-          # dt3[tagKey == tk & cacheId == cacheId, tagValue := dt$tagValue]
+          ## the tag is one row: any further rows with this key (e.g., the `accessed` rows an older
+          ## version appended on every hit) are dropped, so a bloated tag file shrinks here
+          set(dt3, rows[1], "tagValue", dt$tagValue)
+          if (length(rows) > 1) dt3 <- dt3[-rows[-1]]
         }
         saveFilesInCacheFolder(dt3, dtFile, cachePath = cachePath, cacheId = cacheId,
                                cacheSaveFormat = cacheSaveFormat)
