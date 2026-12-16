@@ -1769,7 +1769,8 @@ test_that("options inputPaths", {
       verbose = 2
     )
   })
-  expect_true(sum(grepl(paste0("Hardlinked", ".*:"), mess1)) == 1)
+  expect_true(sum(grepl(paste0("Hardlinked", ".*:"), mess1)) == 1,
+              info = paste(mess1, collapse = ""))
 
   ## Now two folders - file not in destinationPath, not in 1st inputPaths, but yes 2nd
   ##   should hardlink from 2nd IP to destinationPath, make sure CHECKSUMS.txt is correct in both
