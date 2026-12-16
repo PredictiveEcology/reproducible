@@ -12,6 +12,8 @@
 
 ## Bug fixes
 
+* `linkOrCopy()` no longer says "Hardlinked version of file(s) created:" when it linked nothing because every target was already there and identical (kept).
+
 * Two urls whose files have the same name, preProcessed into one `destinationPath`, no longer share a file (#725). The second url was given the first url's file with no download, because CHECKSUMS.txt lists a file by name. Now, if the `.hash` sidecars beside a file name only other urls, the file is replaced by the second url's, with a message suggesting a separate `destinationPath` for each. A file with no sidecar is used as before.
 
 * A CacheGeo ledger with a second geometry column (e.g. a core polygon kept beside the footprint) no longer swaps its geometry. The ledger was saved as a plain data.frame, so on reading the first geometry column became the geometry; the next `CacheGeoWrite()` then replaced each row's polygon with that column and dropped it. Ledgers are now saved as `sf` objects, and ledgers saved before are read with the geometry their `sf_column` names. A ledger's file changes format at its next write, so that write uploads it once even when no row changed.
