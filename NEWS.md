@@ -14,6 +14,7 @@
 
 ## Bug fixes
 
+* `linkOrCopy()` no longer says "Hardlinked version of file(s) created:" when it linked nothing because every target was already there and identical (kept).
 * A `Cache()` hit now keeps one `accessed` tag per entry and updates it in place. It used to add a row on every hit and rewrite the whole tag file under the entry's tag lock, so a much reused entry's tag file grew without limit (45,000 rows on one shared cluster) and jobs waited minutes for the lock. The next hit on such an entry removes its older `accessed` rows. `.updateTagsRepo()` now leaves a tag as one row (file backend). `showCache()` shows one `accessed` row per entry, so `clearCache(before = )` matches an entry by its latest access only.
 
 * Two urls whose files have the same name, preProcessed into one `destinationPath`, no longer share a file (#725). The second url was given the first url's file with no download, because CHECKSUMS.txt lists a file by name. Now, if the `.hash` sidecars beside a file name only other urls, the file is replaced by the second url's, with a message suggesting a separate `destinationPath` for each. A file with no sidecar is used as before.

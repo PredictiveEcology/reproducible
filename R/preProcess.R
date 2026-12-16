@@ -2017,13 +2017,16 @@ linkOrCopy <- function(from, to, symlink = TRUE, overwrite = TRUE,
       result[linkable] <- as.logical(linked)
 
       if (isTRUE(all(result))) {
-        messagePreProcess("Hardlinked ", hardlinkOrSymlinkMessagePrefix, ":", verbose = verbose)
-        messagePreProcess("\n", toCollapsed, "\n",
-                          whPointsToMess, "\n",
-                          fromCollapsed,
-                          verbose = verbose - 1
-        )
-        messagePreProcess(messageNoCopyMade, verbose = verbose)
+        ## nothing linked when every target was kept (identical already) or a directory: no "Hardlinked"
+        if (any(linkable)) {
+          messagePreProcess("Hardlinked ", hardlinkOrSymlinkMessagePrefix, ":", verbose = verbose)
+          messagePreProcess("\n", toCollapsed, "\n",
+                            whPointsToMess, "\n",
+                            fromCollapsed,
+                            verbose = verbose - 1
+          )
+          messagePreProcess(messageNoCopyMade, verbose = verbose)
+        }
       } else {
         if ((
           grepl("cannot link.+different disk drive", warns) ||
