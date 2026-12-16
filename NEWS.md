@@ -2,6 +2,8 @@
 
 ## New features
 
+* `withLockFile()` has an `exclusive` argument; `exclusive = FALSE` takes a shared lock, for code that only reads, as `acquireLockFile()` already allowed.
+
 * `reproducible.destinationPathShared` is now used for a `destinationPath` only if a hard link from
   the shared folder into it works. On a different filesystem it used to fall back to copying: a full
   copy in the shared folder plus one in every `destinationPath`. Now it is skipped for that
@@ -13,6 +15,7 @@
 ## Bug fixes
 
 * `linkOrCopy()` no longer says "Hardlinked version of file(s) created:" when it linked nothing because every target was already there and identical (kept).
+* A `Cache()` hit now keeps one `accessed` tag per entry and updates it in place. It used to add a row on every hit and rewrite the whole tag file under the entry's tag lock, so a much reused entry's tag file grew without limit (45,000 rows on one shared cluster) and jobs waited minutes for the lock. The next hit on such an entry removes its older `accessed` rows. `.updateTagsRepo()` now leaves a tag as one row (file backend). `showCache()` shows one `accessed` row per entry, so `clearCache(before = )` matches an entry by its latest access only.
 
 * Two urls whose files have the same name, preProcessed into one `destinationPath`, no longer share a file (#725). The second url was given the first url's file with no download, because CHECKSUMS.txt lists a file by name. Now, if the `.hash` sidecars beside a file name only other urls, the file is replaced by the second url's, with a message suggesting a separate `destinationPath` for each. A file with no sidecar is used as before.
 
@@ -35,6 +38,8 @@
 * With `options(reproducible.useCache = FALSE)`, `Cache(fn)` (a function given with no arguments, e.g. `Cache(pkg::fn)`) returned the function instead of calling it, as `Cache()` does when caching is on. `prepInputs()` then could not read any archive over 2 GB, failing with "cannot coerce type 'closure' to vector of type 'character'" (#713). The message when neither `7z` nor `unrar` is found no longer calls every archive a 'rar' archive, and says `7z` is needed for any archive over 2 GB.
 
 * `Cache(makeFn())`, where `makeFn()` returns a function, now returns that function, as it already did with `useCache = FALSE`. With caching on it called the function and cached what it returned. `Cache(lst$fn)` and `Cache(lst[["fn"]])` now call `fn()`, as `Cache(fn)` and `Cache(pkg::fn)` do. With caching on they failed with "unused arguments (lst, fn)"; with `useCache = FALSE` they returned the function.
+
+* Waiting on a busy cache lock no longer uses up the process's file descriptors. CRAN `filelock` 1.0.3 leaves one file descriptor open every time `filelock::lock()` fails (a busy lock, a timeout, or the "Resource deadlock avoided" error on NFS), and `Cache()` retries every few seconds. One job that waited 64 minutes held 1542 descriptors and then stopped with "file descriptor is too large for select()". `reproducible` now carries the fixed `filelock` C code (r-lib/filelock#58, plus `unlock(remove = TRUE)`) in `src/` and no longer imports `filelock`, so it needs compiling. When a CRAN `filelock` release has both, delete `src/` and `R/lockfile.R` and import `filelock` again.
 
 # reproducible 3.3.0
 

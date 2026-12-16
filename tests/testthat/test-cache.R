@@ -243,9 +243,9 @@ test_that("test file-backed raster caching", {
       ## The previous formula counted 2 for useDBI() and folded the lock into the
       ## flat-file-only term as `hasFilenameInCache + 1L`, which happened to total
       ## correctly while the lock existed on one backend only.
-      ## The .lock (both backends) and .tags.lock (flat-file) are deleted on release when filelock
-      ## can (reproducible.lockFileRemove; not on Windows), so they are counted only when kept.
-      locksKept <- !(isTRUE(getOption("reproducible.lockFileRemove", TRUE)) && .filelockCanRemove()) ||
+      ## The .lock (both backends) and .tags.lock (flat-file) are deleted on release (unless
+      ## reproducible.lockFileRemove is FALSE; never on Windows), so they are counted only when kept.
+      locksKept <- !isTRUE(getOption("reproducible.lockFileRemove", TRUE)) ||
         identical(.Platform$OS.type, "windows")
       expect_true(length(dir(CacheStorageDir(tmpCache), pattern = origFile)) ==
                     (2L + as.integer(!useDBI()) * hasFilenameInCache +

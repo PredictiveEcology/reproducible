@@ -7,10 +7,10 @@ holdLockInBackground <- function(lockPath, exclusive, secs) {
   skip_on_os("windows")
   flag <- paste0(lockPath, ".held")
   job <- parallel::mcparallel({
-    l <- filelock::lock(lockPath, exclusive = exclusive, timeout = 0)
+    l <- .lockFile(lockPath, exclusive = exclusive, timeout = 0)
     file.create(flag)
     Sys.sleep(secs)
-    filelock::unlock(l)
+    .unlockFile(l)
   }, silent = TRUE)
   for (i in 1:200) if (file.exists(flag)) break else Sys.sleep(0.05)
   killJob <- function() tools::pskill(job$pid)

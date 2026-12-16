@@ -131,21 +131,16 @@ releaseLockFile <- function(locked) {
   ## A shared lock is never removed on release: other readers hold the same file, and a newcomer
   ## making a new file at the path would hold "the" exclusive lock together with them.
   ## The fcntl lock protects the critical section, not the file's existence. Deleting the file is
-  ## only safe if every waiter notices it is gone: filelock >= 1.0.3.9002 (PredictiveEcology) checks,
-  ## after acquiring, that the file it locked is still the one at the path, and deletes the file
-  ## before releasing with `remove = TRUE`. Without that, a waiter on the deleted file and a newcomer
-  ## on a new file at the same path would both hold "the" lock. So the file is deleted only when
-  ## this filelock supports it, and reproducible.lockFileRemove (default TRUE) is not FALSE; else it
-  ## is kept, as before, and one empty lock file per cache entry accumulates.
-  if (!isTRUE(attr(locked, "shared")) &&
-      isTRUE(getOption("reproducible.lockFileRemove", TRUE)) && .filelockCanRemove())
-    filelock::unlock(locked, remove = TRUE)
+  ## only safe if every waiter notices it is gone: .lockFile() checks, after acquiring, that the file it
+  ## locked is still the one at the path, and .unlockFile(remove = TRUE) deletes the file before releasing.
+  ## Without that, a waiter on the deleted file and a newcomer on a new file at the same path would both
+  ## hold "the" lock. So the file is deleted unless reproducible.lockFileRemove is FALSE (set it while
+  ## older reproducible, whose filelock does not check, share the cache); then it is kept, as before,
+  ## and one empty lock file per cache entry accumulates.
+  if (!isTRUE(attr(locked, "shared")) && isTRUE(getOption("reproducible.lockFileRemove", TRUE)))
+    .unlockFile(locked, remove = TRUE)
   else
-    filelock::unlock(locked)
-}
-
-.filelockCanRemove <- function() {
-  "remove" %in% names(formals(filelock::unlock))
+    .unlockFile(locked)
 }
 
 
@@ -176,14 +171,14 @@ lockFile <- function(cachePath, cache_key,
 
 ## The one lock primitive: lockFile(), withLockFile() and .withStashLock() all lock through it.
 ## Waits for any other process holding `lock_path`; returns NULL only if `timeout` (ms) passes first.
-## A lock this process already holds is not waited on: filelock counts it, and the inner release
+## A lock this process already holds is not waited on: .lockFile() counts it, and the inner release
 ## does not free the outer lock. `exclusive = FALSE` takes a shared lock: any number of processes
 ## hold one together, and an exclusive lock waits for all of them (and they for it).
 acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("reproducible.verbose"),
                             exclusive = TRUE) {
   dir.create(dirname(lock_path), showWarnings = FALSE, recursive = TRUE)
 
-  ## Three outcomes from filelock::lock:
+  ## Outcomes from .lockFile():
   ##   NULL   — contention; wait on the lock and retry
   ##   EMFILE — process near fd limit from other sources; gc + small sleep
   ##   EACCES — stale file owned by another user; remove and retry
@@ -192,9 +187,8 @@ acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("repro
   ##            treated as contention
   ##   other  — unexpected; re-throw immediately
   ##
-  ## Note: PredictiveEcology/filelock >= 1.0.3.9001 fixes a bug in the
-  ## upstream package where every failed non-blocking attempt leaked one fd
-  ## (close()/CloseHandle() missing on the NULL return path in C).
+  ## Note: CRAN filelock 1.0.3 leaked one fd on every failed attempt (close() missing on the NULL,
+  ## timeout and error paths in C; r-lib/filelock#58). .lockFile() has that fixed, so these retries are safe.
 
   locked          <- NULL
   waiting         <- FALSE
@@ -206,7 +200,7 @@ acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("repro
     ## The first attempt does not wait, so the message below is given before any wait. Later attempts
     ## wait on the lock itself rather than sleeping, so it is taken as soon as it is released.
     locked <- tryCatch(
-      filelock::lock(lock_path, exclusive = exclusive, timeout = if (waiting) 2500L else 0L),
+      .lockFile(lock_path, exclusive = exclusive, timeout = if (waiting) 2500L else 0L),
       error = function(e) {
         msg <- conditionMessage(e)
         if (grepl("Resource deadlock avoided", msg, fixed = TRUE)) {
@@ -219,13 +213,13 @@ acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("repro
           Sys.sleep(runif(1L, 0.05, 0.2)) # the error returns at once; do not spin
           return(NULL)
         }
-        if (!grepl("(Cannot|Can.t) open lock file", msg)) stop(e) # filelock 1.0.3 says "Cannot"; its main branch "Can't"
+        if (!grepl("(Cannot|Can.t) open lock file", msg)) stop(e) # CRAN filelock 1.0.3 said "Cannot"; .lockFile() says "Can't"
 
         if (grepl("Too many open files", msg, fixed = TRUE)) {
           emfile_attempts <<- emfile_attempts + 1L
           if (emfile_attempts > 10L)
             stop("Persistent 'Too many open files' acquiring lock: ", lock_path,
-                 "\nRaise ulimit -n or report a filelock fd-leak bug",
+                 "\nRaise ulimit -n or report an fd-leak bug",
                  call. = FALSE)
           gc(FALSE)
           Sys.sleep(runif(1L, 0.1, 0.3) * emfile_attempts)
@@ -271,8 +265,9 @@ acquireLockFile <- function(lock_path, timeout = Inf, verbose = getOption("repro
 }
 
 ## Evaluate `expr` holding the lock on `lock_path`; it is released when this returns.
-withLockFile <- function(lock_path, expr, verbose = getOption("reproducible.verbose")) {
-  locked <- acquireLockFile(lock_path, verbose = verbose)
+## `exclusive = FALSE` is for `expr` that only reads: any number of readers hold the lock together.
+withLockFile <- function(lock_path, expr, verbose = getOption("reproducible.verbose"), exclusive = TRUE) {
+  locked <- acquireLockFile(lock_path, verbose = verbose, exclusive = exclusive)
   on.exit(releaseLockFile(locked), add = TRUE)
   force(expr)
 }

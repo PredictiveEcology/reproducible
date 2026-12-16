@@ -634,11 +634,10 @@
 #'   }
 #'   \item{`lockFileRemove`}{
 #'     Default: `TRUE`. Delete each lock file (e.g. `<cacheId>.lock` in the cache) when its lock is
-#'     released, so lock files exist only while in use. Needs a `filelock` whose `unlock()` has a
-#'     `remove` argument (PredictiveEcology/filelock >= 1.0.3.9002); with any other `filelock`, or on
-#'     Windows, the files are kept as before. Set it to `FALSE` while processes with an older
-#'     `filelock` share a cache or lock files with newer ones: an older `filelock` does not notice
-#'     that a file it waits on was deleted, so it could hold a lock at the same time as a newer one.
+#'     released, so lock files exist only while in use (not on Windows). Set it to `FALSE` while
+#'     processes running an older `reproducible` share a cache or lock files with newer ones: an older
+#'     `filelock` does not notice that a file it waits on was deleted, so it could hold a lock at the
+#'     same time as a newer one.
 #'   }
 #'   \item{`stalePartHours`}{
 #'     Default: `24`. When a download starts in a folder, the `.reproducibleDownload_*` staging

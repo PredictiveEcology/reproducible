@@ -3004,13 +3004,13 @@ messageChecksummingAllFiles <- "Checksumming all files in archive"
                             "_", .robustDigest(key$name), ".lock"))
 }
 
-## A nested prepInputs() for the same input does not wait on itself: filelock counts a lock
+## A nested prepInputs() for the same input does not wait on itself: acquireLockFile() counts a lock
 ## this process already holds.
 .withStashLock <- function(key, expr,
                            timeout = getOption("reproducible.stashLockTimeout", 60 * 60 * 1000),
                            verbose = getOption("reproducible.verbose")) {
   lp <- tryCatch(.stashLockPath(key), error = function(e) NULL)
-  if (is.null(lp) || !requireNamespace("filelock", quietly = TRUE)) return(force(expr))
+  if (is.null(lp)) return(force(expr))
 
   lck <- tryCatch(acquireLockFile(lp, timeout = timeout, verbose = verbose), error = function(e) NULL)
   if (is.null(lck)) {

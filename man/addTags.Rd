@@ -76,7 +76,8 @@ file-based caching systems.
 \itemize{
 \item If \code{useDBI()} returns \code{TRUE}, the tag update is performed in the database table.
 \item If no rows are affected and \code{add = TRUE}, the tag is inserted using \code{.addTagsRepo()}.
-\item For file-based caches, the function modifies the tag in the corresponding metadata file.
+\item For file-based caches, the function modifies the tag in the corresponding metadata file. The tag
+is left as one row: any other rows with the same \code{tagKey} for that \code{cacheId} are removed.
 }
 }
 \examples{

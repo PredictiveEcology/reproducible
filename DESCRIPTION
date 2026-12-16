@@ -19,7 +19,7 @@ URL:
     https://reproducible.predictiveecology.org,
     https://github.com/PredictiveEcology/reproducible
 Date: 2026-12-10
-Version: 3.3.0.9003
+Version: 3.3.0.9004
 Authors@R: 
     c(person(given = "Eliot J B",
              family = "McIntire",
@@ -46,6 +46,13 @@ Authors@R:
              role = "ctb",
              email = "ian.eddy@nrcan-rncan.gc.ca",
              comment = c(ORCID = "0000-0001-7397-2116")),
+      person(given = "Gábor",
+             family = "Csárdi",
+             role = "ctb",
+             comment = "Author of the filelock package, whose C code (src/) is included; see inst/COPYRIGHTS"),
+      person(given = "Posit Software, PBC",
+             role = "cph",
+             comment = "Copyright holder of the filelock C code (src/); see inst/COPYRIGHTS"),
       person(given = "His Majesty the King in Right of Canada, as represented by the Minister of Natural Resources Canada",
              role = "cph"))
 Depends:
@@ -54,7 +61,6 @@ Imports:
     cli,
     data.table (>= 1.10.4),
     digest,
-    filelock (>= 1.0.3),
     fpCompare,
     fs,
     lifecycle,
@@ -93,6 +99,7 @@ Suggests:
     testthat,
     withr
 Encoding: UTF-8
+NeedsCompilation: yes
 Language: en-CA
 License: GPL-3
 VignetteBuilder: knitr, rmarkdown
@@ -124,6 +131,7 @@ Collate:
     'gis.R'
     'helpers.R'
     'listNamed.R'
+    'lockfile.R'
     'objectSize.R'
     'options.R'
     'packages.R'

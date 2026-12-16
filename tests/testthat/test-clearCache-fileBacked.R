@@ -4,7 +4,7 @@
 ## tags; entries that do not -- file-backed objects inside a cached SpaDES simList -- left their rasters behind
 ## (FireSense, 2026-09-24: 22 rasters of two cleared .inputObjects entries).
 
-## Lock files are not an entry's files: clearCache() must leave a held lock alone (a filelock that cannot
+## Lock files are not an entry's files: clearCache() must leave a held lock alone (a lock that cannot
 ##   remove its file at release leaves them behind).
 entryFiles <- function(storage, pattern) {
   fs <- dir(storage, pattern = pattern)
