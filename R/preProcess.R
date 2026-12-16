@@ -288,7 +288,12 @@ preProcess <- function(targetFile = NULL, url = NULL, archive = NULL, alsoExtrac
   runPipeline <- function(cc) {
     ## purge = 7 fetches this call's inputs into a scratch directory and swaps them in
     ## before the rest runs. See .purgeRefresh().
+    ## A file another url left under this name is replaced the same way (#725).
+    otherSidecars <- .sidecarsOfOtherUrls(c(cc$archive, cc$targetFilePath, cc$alsoExtract), cc$url,
+                                          cc$verbose)
+    if (length(otherSidecars)) cc$purge <- 7L
     cc <- .purgeRefresh(cc)
+    unlink(otherSidecars)
     cc <- .ppFetch(cc)
     cc <- pp_link_to_destination(cc)
     cc
@@ -2854,6 +2859,40 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
     messagePreProcess("Local file ", localFile, " is not the size its .hash sidecar recorded; ",
                       "downloading it again", verbose = getOption("reproducible.verbose", 1))
   sidecars[ok]
+}
+
+#' Sidecars that say a local file came from another url (#725)
+#'
+#' A file in `destinationPath` is found by its name, and CHECKSUMS.txt lists it by name, so a
+#' second url with a file of that name was given the first url's file with no request. A `.hash`
+#' sidecar beside the file records the url the file came from. If the sidecars beside a file name
+#' only other urls, the file is not `url`'s: the caller then downloads it again with purge = 7
+#' (see .purgeRefresh()), which keeps the old file until the new one is ready and also drops the
+#' CHECKSUMS.txt rows of what was extracted from an archive. A file with no sidecar, or one whose
+#' sidecars record no url, has unknown provenance and is left alone.
+#' @return The other urls' sidecars (to delete once the new file is in place), or `character()`.
+#' @keywords internal
+#' @noRd
+.sidecarsOfOtherUrls <- function(files, url, verbose) {
+  out <- character()
+  if (is.null(.sharedUrlKey(url)) || !is.character(files)) return(out)
+  for (f in unique(files[file.exists(files) & !dir.exists(files)])) {
+    d <- dirname(f)
+    nm <- basename(f)
+    sidecars <- .findRemoteHashSidecars(nm, d)
+    if (!length(sidecars)) next
+    mine <- normPath(c(.remoteHashFilePath(url, d, nm), .legacyRemoteHashFilePath(url, d, nm)))
+    if (any(normPath(sidecars) %in% mine)) next
+    others <- vapply(sidecars, function(sc) {
+      u <- .parseRemoteHashFile(sc)$url
+      if (length(u) == 1L && nzchar(u)) u else NA_character_
+    }, character(1))
+    if (all(is.na(others)) || any(others %in% url)) next
+    others <- others[!is.na(others)]
+    messagePreProcess(.message$sameNameOtherUrl(f, others, url), verbose = verbose)
+    out <- c(out, names(others))
+  }
+  out
 }
 
 #' Find any remote-hash sidecar files for a given basename across one or more
