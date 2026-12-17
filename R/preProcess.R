@@ -3228,7 +3228,12 @@ copyFromDPtoReproducibleIPs <- function(targetFilePath, destinationPathUser, des
       neededFiles <- neededFilesNew
     }
 
-    if (isTRUE(any(grepl(archive, pattern = destinationPathUser)))) {
+    ## an archive already in destinationPath is left as it is: when destinationPath is a folder inside
+    ## destinationPathUser (the shared folder is destinationPathUser itself), replacing the
+    ## destinationPathUser part of its path would put that folder in it twice
+    alreadyThere <- !isNULLorNA(archive) &&
+      all(startsWith(normPath(archive), paste0(normPath(destinationPath), "/")))
+    if (!alreadyThere && isTRUE(any(grepl(archive, pattern = destinationPathUser)))) {
       # might have a "." as destinationPath -- messes with grepl
       patt <- if (grepl("^\\.", destinationPathUser)) {
         gsub("^\\.", "^\\\\.", destinationPathUser)
