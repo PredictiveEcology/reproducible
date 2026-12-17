@@ -273,11 +273,13 @@ test_that("a legacy-named sidecar is still found", {
   findIt <- getFromNamespace(".findRemoteHashFile", "reproducible")
 
   url <- "https://example.com/data/DEM.tif"
-  leg <- legacyPath(url, tmpdir, "DEM.tif")
-  writeLines("md5:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", leg)
-
-  expect_identical(findIt(url, tmpdir, "DEM.tif"), leg)
-  expect_identical(.parseRemoteHashFile(findIt(url, tmpdir, "DEM.tif"))$algorithm, "md5")
+  ## both earlier names: hidden (3.1.0 to 3.2.x), and not hidden (before 3.1.0)
+  for (leg in legacyPath(url, tmpdir, "DEM.tif")) {
+    writeLines("md5:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", leg)
+    expect_identical(findIt(url, tmpdir, "DEM.tif"), leg)
+    expect_identical(.parseRemoteHashFile(findIt(url, tmpdir, "DEM.tif"))$algorithm, "md5")
+    unlink(leg)
+  }
 })
 
 test_that("the sidecar records the URL it came from", {
