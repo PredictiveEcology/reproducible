@@ -31,28 +31,29 @@ test_that(".archiveExtractBinary finds a system binary when one is installed", {
 test_that(".archiveExtractBinary walks the Windows lookup without erroring", {
   testInit()
 
-  ## Two mocks, both needed. isWindows() selects the Windows lookup; Sys.which
-  ## returning "" is what makes that lookup necessary -- the dev machine has 7z
-  ## on PATH, which would short-circuit before the branch under test.
-  ##
-  ## On a non-Windows filesystem the "C:/Program Files" and SystemRoot searches
-  ## naturally find nothing, so this walks the full not-found chain to the end.
-  out <- testthat::with_mocked_bindings(
+  ## isWindows() selects the Windows lookup; Sys.which returning "" is what makes that lookup
+  ## necessary (the dev machine has 7z on PATH). list.files() is mocked too: on a real Windows
+  ## runner the lookup searches all of "C:/Program Files" and then the system drive, which took
+  ## about 5 minutes of the CI time limit.
+  lookup <- function(found) {
     testthat::with_mocked_bindings(
-      .archiveExtractBinary(verbose = 0),
-      Sys.which = function(names) stats::setNames(rep("", length(names)), names),
-      .package = "base"),
-    isWindows = function() TRUE)
+      testthat::with_mocked_bindings(
+        suppressMessages(.archiveExtractBinary(verbose = 0)),
+        Sys.which = function(names) stats::setNames(rep("", length(names)), names),
+        list.files = function(...) found,
+        .package = "base"),
+      isWindows = function() TRUE)
+  }
 
-  ## The contract is a SINGLE usable path, or NULL -- never "" (callers use
-  ## is.null(), and an empty string reads as a valid path) and never a vector.
-  ##
-  ## Length is the assertion that matters here. A real Windows runner has 7-Zip
-  ## under Program Files, so the recursive search returns MORE than one match,
-  ## which is exactly what used to make `x == "" || length(x) == 0` blow up with
-  ## "'length = 2' in coercion to 'logical(1)'". Getting a length-1 result back
-  ## is the evidence that the multi-match handling works.
-  expect_true(is.null(out) || (is.character(out) && length(out) == 1L && nzchar(out)))
+  ## The contract is a SINGLE usable path, or NULL -- never "" (callers use is.null(), and an
+  ## empty string reads as a valid path) and never a vector. A real Windows runner has both
+  ## 7z.exe and unrar.exe under Program Files, and two matches used to make
+  ## `x == "" || length(x) == 0` fail with "'length = 2' in coercion to 'logical(1)'".
+  two <- c("C:/Program Files/7-Zip/7z.exe", "C:/Program Files/WinRAR/unrar.exe")
+  expect_identical(lookup(two), two[1])
+
+  ## Nothing found in either place: NULL
+  expect_null(lookup(character()))
 })
 
 test_that(".archiveExtractBinary returns NULL on unix when no binary exists", {
