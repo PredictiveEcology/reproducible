@@ -1,6 +1,6 @@
 library(testthat)
 
-## Time per test file, slowest first. R CMD check keeps this in test-all.Rout, which the CI
+## Time per test file and per test, slowest first. R CMD check keeps this in test-all.Rout, which the CI
 ## workflow prints on every run, so a run near its time limit shows where the time went.
 printTestTimes <- function(res, pass, n = 30) {
   df <- as.data.frame(res)
@@ -10,6 +10,9 @@ printTestTimes <- function(res, pass, n = 30) {
       length(secs), " files\n", sep = "")
   secs <- utils::head(secs, n)
   cat(sprintf("%6.0f s  %s\n", secs, names(secs)), sep = "")
+  cat("\n== Slowest tests, ", pass, "\n", sep = "")
+  df <- utils::head(df[order(-df$real), ], n)
+  cat(sprintf("%6.0f s  %s: %s\n", df$real, df$file, substr(df$test, 1, 80)), sep = "")
   invisible()
 }
 
