@@ -14,6 +14,8 @@
 
 ## Bug fixes
 
+* `preProcess()` with a url no longer fails with "targetFile appears to be misspecified" when the shared folder (`reproducible.destinationPathShared`) is `destinationPath` itself and the archive is only in the url's folder inside it. The url's folder was put in the path twice (`<dest>/<key>/<key>/file.zip`). `test-destinationPathShared-sameFolder.R`.
+
 * `linkOrCopy()` no longer says "Hardlinked version of file(s) created:" when it linked nothing because every target was already there and identical (kept).
 * A `Cache()` hit now keeps one `accessed` tag per entry and updates it in place. It used to add a row on every hit and rewrite the whole tag file under the entry's tag lock, so a much reused entry's tag file grew without limit (45,000 rows on one shared cluster) and jobs waited minutes for the lock. The next hit on such an entry removes its older `accessed` rows. `.updateTagsRepo()` now leaves a tag as one row (file backend). `showCache()` shows one `accessed` row per entry, so `clearCache(before = )` matches an entry by its latest access only.
 
