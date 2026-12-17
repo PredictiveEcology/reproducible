@@ -14,7 +14,7 @@
 
 ## Bug fixes
 
-* Two cached calls whose file-backed rasters have the same file name (e.g. `1.tif` in two folders) no longer get the same raster back once the original files are deleted. On a cache hit, both restored to one file in the cache folder, so one call returned the other's values with no warning. Each restored file now keeps its cache entry's ID in its name.
+* Two cached calls whose file-backed rasters have the same file name (e.g. `1.tif` in two folders) no longer get the same raster back once the original files are deleted. On a cache hit, both restored to one file in the cache folder, so one call returned the other's values with no warning. Each restored file now keeps its cache entry's ID in its name (#739).
 
 * A file downloaded with reproducible older than 3.1.0 is used again from the shared folder (`reproducible.destinationPathShared`, or `reproducible.inputPaths`), instead of being downloaded again. Its `.hash` sidecar has the old name, without the leading dot, which the url-scoped lookup did not look for; when the server was down, `preProcess()` failed.
 
