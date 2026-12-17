@@ -2609,7 +2609,7 @@ setupArchive <- function(archive, destinationPath) {
       from <- file.path(od, f)
       if (!file.exists(from) || dir.exists(from)) next
       sc <- .remoteHashFilePath(url, od, f)
-      if (!file.exists(sc)) sc <- .legacyRemoteHashFilePath(url, od, f)
+      if (!file.exists(sc)) sc <- .findRemoteHashFile(url, od, f)
       if (!file.exists(sc) || !isTRUE(file.size(sc) > 0)) next
       if (!length(.trustedSidecars(sc, from, url, od))) next
       hardLinkOrCopy(from, to, verbose = verbose - 1L)
@@ -2906,13 +2906,13 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
   if (is.null(filename) || length(filename) != 1L ||
       is.na(filename) || !nzchar(filename)) return(character())
   # Sidecars are written as `.<basename>_<urlencoded>.hash` (hidden); use
-  # all.files = TRUE so the dotfile form is discoverable.
-  prefix <- paste0(".", filename, "_")
+  # all.files = TRUE so the dotfile form is discoverable. Before 3.1.0 they were not hidden.
+  prefix <- paste0(c(".", ""), filename, "_")
   out <- character()
   for (d in dirs) {
     if (!is.null(d) && nzchar(d) && dir.exists(d)) {
       all <- list.files(d, full.names = FALSE, all.files = TRUE)
-      isSidecar <- startsWith(all, prefix) & endsWith(all, ".hash")
+      isSidecar <- (startsWith(all, prefix[1]) | startsWith(all, prefix[2])) & endsWith(all, ".hash")
       sidecars <- file.path(d, all[isSidecar])
       if (length(sidecars))
         sidecars <- sidecars[file.size(sidecars) > 0L]

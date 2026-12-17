@@ -1517,3 +1517,26 @@ test_that("U2: a flat copy in the shared root is not used for a url it was not d
   expect_identical(readLines(file.path(d, "data.csv")), "mine")
   expect_identical(readLines(flat$path), "someone else's") # left alone
 })
+
+test_that("U3: a flat copy whose sidecar has the pre-3.1.0 (not hidden) name is reused", {
+  ## reproducible < 3.1.0 wrote `<file>_<url>.hash`, not `.<file>_<url>.hash`, holding only an
+  ## ETag. The url-keyed lookup missed it, so every such file was downloaded again, and failed
+  ## when the server was down (an NFI stand age map, 2026-12-17).
+  testInit()
+  shared <- normPath(file.path(tmpdir, "shared"))
+  src <- normPath(file.path(tmpdir, "src"))
+  for (d in c(shared, src)) dir.create(d, recursive = TRUE)
+  flat <- makeFixture(shared, "age.tif", "the age map\n")
+  writeChecksumsFor(shared, flat)
+  gone <- toFileUrl(file.path(src, "age.tif")) # the server has nothing: only the shared copy can serve it
+  undotted <- .legacyRemoteHashFilePath(gone, shared, "age.tif")[2]
+  expect_false(startsWith(basename(undotted), "."))
+  writeLines("f8a44fd-61e2d99dca600", undotted) # what 3.0.x wrote: a bare ETag
+  withr::local_options(list(reproducible.destinationPathShared = shared))
+  d <- file.path(tmpdir, "p")
+  capture.output(type = "output",
+                 preProcess(url = gone, targetFile = "age.tif", archive = NA,
+                            destinationPath = d, fun = NA, verbose = -1))
+  expect_identical(readLines(file.path(d, "age.tif")), "the age map")
+  expect_true(file.exists(file.path(.sharedDirsFor(shared, NA, gone), "age.tif")))
+})

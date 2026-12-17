@@ -1037,10 +1037,12 @@ numCoresToUse <- function(min = 2, max = NULL) {
 
 # The pre-digest naming scheme. Retained for READING only, so sidecars written
 # by earlier versions are still found and existing caches are not invalidated.
+## Both earlier names: hidden (3.1.0 to 3.2.x), and before 3.1.0 not hidden. Files
+## downloaded with reproducible < 3.1.0 have only the second; without it they were downloaded again.
 .legacyRemoteHashFilePath <- function(url, destinationPath, targetFile) {
   url_no_protocol <- sub("^https?://", "", url)
   urlWithUnderscores <- gsub("/", "_", file.path(basename(targetFile), dirname(url_no_protocol)))
-  file.path(destinationPath, paste0(".", urlWithUnderscores, ".hash"))
+  file.path(destinationPath, paste0(c(".", ""), urlWithUnderscores, ".hash"))
 }
 
 # Resolve which sidecar to read: the current name if present, else a legacy one.
@@ -1049,7 +1051,8 @@ numCoresToUse <- function(min = 2, max = NULL) {
   cur <- .remoteHashFilePath(url, destinationPath, targetFile)
   if (file.exists(cur)) return(cur)
   leg <- .legacyRemoteHashFilePath(url, destinationPath, targetFile)
-  if (file.exists(leg)) return(leg)
+  leg <- leg[file.exists(leg)]
+  if (length(leg)) return(leg[1])
   cur
 }
 
