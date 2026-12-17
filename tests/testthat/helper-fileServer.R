@@ -12,8 +12,12 @@
 ## showCache pre-warm forks that later tests count are no longer reaped (they stay as zombies).
 startFileServer <- function(dir) {
   testthat::skip_if_not_installed("httpuv")
+  ## The paths are pasted into the server script as "..." strings: a Windows path's backslashes
+  ## ("C:\\Users") are escapes there, so the script would not parse.
+  dir <- normalizePath(dir, winslash = "/")
   work <- tempfile("fileServer")
   dir.create(work)
+  work <- normalizePath(work, winslash = "/")
   log <- file.path(work, "requests.log")
   pidFile <- file.path(work, "pid.txt")
   file.create(log)
@@ -60,7 +64,9 @@ startFileServer <- function(dir) {
   }
   if (!up) {
     stopServer()
-    testthat::skip("test file server did not start")
+    testthat::skip(paste("test file server did not start:",
+                         paste(tryCatch(readLines(file.path(work, "server.log"), warn = FALSE),
+                                        error = function(e) ""), collapse = " ")))
   }
   file.create(log) # the readiness request above is not a request under test
   list(url = url, log = log, stop = stopServer)

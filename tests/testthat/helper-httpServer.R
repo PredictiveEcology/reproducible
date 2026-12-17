@@ -24,6 +24,9 @@ startTestHttpServer <- function(body, name = "file.bin", dropFirst = 0L, expired
                                 dir = tempfile("httpServer")) {
   ranges <- match.arg(ranges)
   dir.create(dir, recursive = TRUE, showWarnings = FALSE)
+  ## The paths are pasted into the server script as "..." strings: a Windows path's
+  ## backslashes ("C:\\Users") are escapes there, so the script would not parse.
+  dir <- normalizePath(dir, winslash = "/")
   bodyFile <- file.path(dir, "body.bin")
   portFile <- file.path(dir, "port.txt")
   writeBin(body, bodyFile)
@@ -99,7 +102,10 @@ startTestHttpServer <- function(body, name = "file.bin", dropFirst = 0L, expired
           stdout = file.path(dir, "server.log"), stderr = file.path(dir, "server.log"), wait = FALSE)
   deadline <- Sys.time() + 30
   while (!file.exists(portFile) && Sys.time() < deadline) Sys.sleep(0.1)
-  if (!file.exists(portFile)) testthat::skip("test HTTP server did not start")
+  if (!file.exists(portFile))
+    testthat::skip(paste("test HTTP server did not start:",
+                         paste(tryCatch(readLines(file.path(dir, "server.log"), warn = FALSE),
+                                        error = function(e) ""), collapse = " ")))
   base <- paste0("http://127.0.0.1:", readLines(portFile))
   list(url = paste0(base, "/", name), requests = file.path(dir, "requests.log"),
        stop = function() try(suppressWarnings(readLines(paste0(base, "/quit"))), silent = TRUE))
