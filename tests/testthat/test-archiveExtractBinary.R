@@ -81,9 +81,14 @@ test_that(".archiveExtractBinary never shells out to a package manager", {
   expect_false(grepl("\"apt\b", fnBody))
   expect_false(grepl("yum |dnf |brew ", fnBody))
 
-  ## and it must survive a PATH with none of the binaries on it
+  ## and it must survive a PATH with none of the binaries on it. list.files() is mocked: on a
+  ## real Windows runner an empty PATH sends the lookup through all of "C:/Program Files" and
+  ## then the system drive, which took about 8 minutes of CI time.
   withr::with_path(character(0), action = "replace", {
-    expect_error(.archiveExtractBinary(verbose = 0), NA)
+    testthat::with_mocked_bindings(
+      expect_error(.archiveExtractBinary(verbose = 0), NA),
+      list.files = function(...) character(),
+      .package = "base")
   })
 })
 
