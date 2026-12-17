@@ -39,6 +39,8 @@
 
 * `Cache(makeFn())`, where `makeFn()` returns a function, now returns that function, as it already did with `useCache = FALSE`. With caching on it called the function and cached what it returned. `Cache(lst$fn)` and `Cache(lst[["fn"]])` now call `fn()`, as `Cache(fn)` and `Cache(pkg::fn)` do. With caching on they failed with "unused arguments (lst, fn)"; with `useCache = FALSE` they returned the function.
 
+* A `Cache()` hit no longer leaves the entry's lock file behind. Readers of an existing entry share its lock, and a shared lock's file was never deleted, so every entry that was ever loaded kept one. Now the last reader to let go deletes it: after releasing, it takes an exclusive lock without waiting, which works only when no other process holds the file. `test-lockFileRemove.R`.
+
 * Waiting on a busy cache lock no longer uses up the process's file descriptors. CRAN `filelock` 1.0.3 leaves one file descriptor open every time `filelock::lock()` fails (a busy lock, a timeout, or the "Resource deadlock avoided" error on NFS), and `Cache()` retries every few seconds. One job that waited 64 minutes held 1542 descriptors and then stopped with "file descriptor is too large for select()". `reproducible` now carries the fixed `filelock` C code (r-lib/filelock#58, plus `unlock(remove = TRUE)`) in `src/` and no longer imports `filelock`, so it needs compiling. When a CRAN `filelock` release has both, delete `src/` and `R/lockfile.R` and import `filelock` again.
 
 # reproducible 3.3.0

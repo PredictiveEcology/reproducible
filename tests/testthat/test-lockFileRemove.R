@@ -2,7 +2,6 @@
 ## keep one empty <cacheId>.lock and <cacheId>.tags.lock per entry for ever.
 
 test_that("Cache() leaves no lock files behind", {
-  skip("known failure, also with the PredictiveEcology filelock before vendoring: a hit takes only a shared lock, which is never removed, so its lock file stays")
   skip_on_os("windows") # the file is kept there
   testInit(opts = list(reproducible.useMemoise = FALSE, reproducible.useDBI = FALSE))
   a <- Cache(rnorm, 3, cachePath = tmpCache)
@@ -13,7 +12,6 @@ test_that("Cache() leaves no lock files behind", {
 ## A hit held the entry's lock until Cache() returned, so the tag rewrites that follow the load
 ## (accessed time, url records) kept every other reader of the entry waiting.
 test_that("a Cache() hit frees the entry's lock before it records urls", {
-  skip("known failure, also with the PredictiveEcology filelock before vendoring: a hit takes only a shared lock, which is never removed, so its lock file stays")
   skip_on_os("windows") # the file is kept there
   testInit(opts = list(reproducible.useMemoise = FALSE, reproducible.useDBI = FALSE))
   lockHeld <- NULL
@@ -46,4 +44,40 @@ test_that("checkSameCacheId() finds an entry's files by name", {
   file.create(file.path(d, "abc.rds"))
   expect_identical(checkSameCacheId(file.path(d, "abc.rds")), c("abc.qs2", "abc.rds"))
   expect_identical(checkSameCacheId(file.path(d, "zzz.qs2")), character(0))
+})
+
+## Readers share an entry's lock, so its file can only go when the last of them lets go: removing it
+## under another reader would let a writer lock a new file while that reader still reads.
+test_that("a shared lock file stays while another process reads, and the last reader removes it", {
+  skip_on_cran()
+  skip_on_os("windows") # the file is kept there
+  withr::local_options(reproducible.lockFileRemove = TRUE)
+  tmpdir <- withr::local_tempdir()
+  lf <- file.path(tmpdir, "entry.lock")
+  held <- paste0(lf, ".held")
+  release <- paste0(lf, ".release")
+  done <- paste0(lf, ".done")
+  script <- file.path(tmpdir, "reader.R")
+  writeLines(c(
+    childProcessPreamble(),
+    sprintf('l <- reproducible:::acquireLockFile("%s", exclusive = FALSE, verbose = -1)', lf),
+    sprintf('file.create("%s")', held),
+    sprintf('for (i in 1:1200) if (file.exists("%s")) break else Sys.sleep(0.1)', release),
+    'reproducible:::releaseLockFile(l)',
+    sprintf('file.create("%s")', done)
+  ), script)
+  system2(file.path(R.home("bin"), "Rscript"), shQuote(script), stdout = FALSE, stderr = FALSE, wait = FALSE)
+  withr::defer(file.create(release)) # lets the reader end, also if the test fails
+  for (i in 1:600) if (file.exists(held)) break else Sys.sleep(0.1)
+  skip_if_not(file.exists(held), "the background process did not get the lock")
+
+  l <- acquireLockFile(lf, exclusive = FALSE, verbose = -1)
+  expect_true(isTRUE(attr(l, "shared")))
+  releaseLockFile(l)
+  expect_true(file.exists(lf)) # the other reader still holds it
+
+  file.create(release)
+  for (i in 1:600) if (file.exists(done)) break else Sys.sleep(0.1)
+  expect_true(file.exists(done))
+  expect_false(file.exists(lf)) # the last reader removed it
 })

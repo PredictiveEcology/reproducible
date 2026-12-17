@@ -128,8 +128,8 @@ check_and_get_memoised_copy <- function(detailed_key, cachePaths, functionName, 
 
 
 releaseLockFile <- function(locked) {
-  ## A shared lock is never removed on release: other readers hold the same file, and a newcomer
-  ## making a new file at the path would hold "the" exclusive lock together with them.
+  ## A shared lock is not removed while other readers hold the same file: a newcomer making a new file
+  ## at the path would hold "the" exclusive lock together with them.
   ## The fcntl lock protects the critical section, not the file's existence. Deleting the file is
   ## only safe if every waiter notices it is gone: .lockFile() checks, after acquiring, that the file it
   ## locked is still the one at the path, and .unlockFile(remove = TRUE) deletes the file before releasing.
@@ -137,10 +137,20 @@ releaseLockFile <- function(locked) {
   ## hold "the" lock. So the file is deleted unless reproducible.lockFileRemove is FALSE (set it while
   ## older reproducible, whose filelock does not check, share the cache); then it is kept, as before,
   ## and one empty lock file per cache entry accumulates.
-  if (!isTRUE(attr(locked, "shared")) && isTRUE(getOption("reproducible.lockFileRemove", TRUE)))
-    .unlockFile(locked, remove = TRUE)
-  else
+  remove <- isTRUE(getOption("reproducible.lockFileRemove", TRUE))
+  if (!isTRUE(attr(locked, "shared"))) {
+    .unlockFile(locked, remove = remove)
+  } else {
     .unlockFile(locked)
+    ## The last reader to let go removes the file: an exclusive lock taken without waiting succeeds only
+    ## when no other process holds the file, and it is then removed as above. If another reader or a
+    ## writer has it, the attempt fails (no fd is left open) and whoever releases last removes it. If this
+    ## process still holds it (a nested call), the attempt only counts that lock, or errors for a shared one.
+    if (remove) {
+      ex <- tryCatch(.lockFile(locked[[2]], exclusive = TRUE, timeout = 0), error = function(e) NULL)
+      if (!is.null(ex)) .unlockFile(ex, remove = TRUE)
+    }
+  }
 }
 
 
