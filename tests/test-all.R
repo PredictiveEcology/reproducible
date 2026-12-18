@@ -1,5 +1,21 @@
 library(testthat)
 
+## Time per test file and per test, slowest first. R CMD check keeps this in test-all.Rout, which the CI
+## workflow prints on every run, so a run near its time limit shows where the time went.
+printTestTimes <- function(res, pass, n = 30) {
+  df <- as.data.frame(res)
+  if (!NROW(df)) return(invisible())
+  secs <- sort(tapply(df$real, df$file, sum), decreasing = TRUE)
+  cat("\n== Test time by file, ", pass, ": ", round(sum(secs) / 60, 1), " min in ",
+      length(secs), " files\n", sep = "")
+  secs <- utils::head(secs, n)
+  cat(sprintf("%6.0f s  %s\n", secs, names(secs)), sep = "")
+  cat("\n== Slowest tests, ", pass, "\n", sep = "")
+  df <- utils::head(df[order(-df$real), ], n)
+  cat(sprintf("%6.0f s  %s: %s\n", df$real, df$file, substr(df$test, 1, 80)), sep = "")
+  invisible()
+}
+
 # NOTE: ALL OPTIONS ARE BEING SET IN tests/testthat/setup.R
 
 ## Test matrix: 5 combinations of {raster, terra} × {USE_DBI, no DBI} +
@@ -38,7 +54,7 @@ if (nzchar(Sys.getenv("R_REPRO_TEST_FULL_MATRIX")) &&
   ## Single pass at defaults (terra + USE_DBI=FALSE + qs format).
   ## Covers ~95% of the test surface; alternate raster/DBI paths are
   ## still exercised by individual test files that explicitly opt in.
-  test_check("reproducible")
+  printTestTimes(test_check("reproducible"), "default pass")
 
   ## On CI only (NOT CRAN -- keeps CRAN's check within its time budget), add a
   ## focused pass under the SQLite (useDBI) backend of every test file that
@@ -68,8 +84,9 @@ if (nzchar(Sys.getenv("R_REPRO_TEST_FULL_MATRIX")) &&
       "cluster",
       "misc"
     )
-    test_check("reproducible",
-               filter = paste(paste0("^", dbiBackedTests), collapse = "|"))
+    printTestTimes(test_check("reproducible",
+                              filter = paste(paste0("^", dbiBackedTests), collapse = "|")),
+                   "useDBI pass")
 
     ## With a Postgres server (POSTGRES_TEST_SERVER=true: the one CI leg the shared workflow's
     ## `postgres` input gives one, or locally), the cache tests again with reproducible.drv set,
