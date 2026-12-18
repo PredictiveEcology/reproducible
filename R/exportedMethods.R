@@ -274,10 +274,10 @@ unwrapSpatRaster <- function(obj, filebackedPath = getOption("reproducible.cache
         #   Passing `fns` as `obj` here short-circuited remapFilenames() to the verbatim
         #   producer path, which is what made a cloud-cached raster try to write back to
         #   e.g. /home/<producer>/... on a different user's machine.
-        newFiles <- remapFilenames(tags = tags, cachePath = filebackedPath, ...)
+        newFiles <- remapFilenames(tags = tags, cachePath = filebackedPath, cacheId = cacheId, ...)
         fromFiles <- unlist(filenameInCache)
       } else {
-        newFiles <- remapFilenames(tags = tags, cachePath = filebackedPath, ...)
+        newFiles <- remapFilenames(tags = tags, cachePath = filebackedPath, cacheId = cacheId, ...)
         fromFiles <- unlist(fns) # fnToLoad <- newFiles$newName
       }
       ## The destination is not cleared first (it used to be, which also broke remapFilenames();
@@ -731,6 +731,9 @@ setMethod(
 #' @param obj (optional) object whose file path metadata will be remapped
 #' @param tags cache tags `data.table` object
 #' @param cachePath character string specifying the path to the cache directory or `NULL`
+#' @param cacheId (optional) the cache ID of the object. When given, a file whose original
+#'   location cannot be restored is put in the cache as `<cacheId>_<filename>`, so files from
+#'   different cached objects that share a file name do not overwrite each other.
 #' @param ... Additional path arguments, passed to `absoluteBase()` and `modifyListPaths()`
 #'
 #' @export
@@ -757,7 +760,8 @@ setMethod(
 #'
 #' unlink(inputDir, recursive = TRUE)
 #' @importFrom fs path_join path_norm
-remapFilenames <- function(obj, tags, cachePath = getOption("reproducible.cachePath"), ...) {
+remapFilenames <- function(obj, tags, cachePath = getOption("reproducible.cachePath"),
+                           cacheId = NULL, ...) {
   tags <- parseTags(tags)
   origFilename <- extractFromCache(tags, tagOrigFilename) # tv[tk == tagOrigFilename]
 
@@ -811,8 +815,17 @@ remapFilenames <- function(obj, tags, cachePath = getOption("reproducible.cacheP
         #   object self-contained under THIS machine's cache. Never resurrect a path
         #   from the producing machine (the cause of the cross-user cloud-cache crash:
         #   "cannot create dir '/home/<producer>' ... Operation not supported").
+        #   Keep the cacheId in that name. `basename(x)` alone is shared by every cached call
+        #   whose raster happened to have that filename, so without the prefix they all land on
+        #   one file in the cache root and silently overwrite one another -- matching the
+        #   `<cacheId>_<name>` convention the save side already uses (filenameInCacheWPrefix()).
         rel <- x
-        if (fs::is_absolute_path(rel)) rel <- basename(rel)
+        if (fs::is_absolute_path(rel)) {
+          rel <- basename(rel)
+          if (!is.null(cacheId) && length(cacheId) && nzchar(cacheId[[1]])) {
+            rel <- paste0(cacheId[[1]], "_", rel)
+          }
+        }
         while (any(grepl(grepStartsTwoDots, rel))) {
           rel <- gsub(paste0(grepStartsTwoDots, "|(\\\\|/)"), "", rel)
         }
