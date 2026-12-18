@@ -4,7 +4,13 @@
 \alias{remapFilenames}
 \title{Remap file names}
 \usage{
-remapFilenames(obj, tags, cachePath = getOption("reproducible.cachePath"), ...)
+remapFilenames(
+  obj,
+  tags,
+  cachePath = getOption("reproducible.cachePath"),
+  cacheId = NULL,
+  ...
+)
 }
 \arguments{
 \item{obj}{(optional) object whose file path metadata will be remapped}
@@ -12,6 +18,10 @@ remapFilenames(obj, tags, cachePath = getOption("reproducible.cachePath"), ...)
 \item{tags}{cache tags \code{data.table} object}
 
 \item{cachePath}{character string specifying the path to the cache directory or \code{NULL}}
+
+\item{cacheId}{(optional) the cache ID of the object. When given, a file whose original
+location cannot be restored is put in the cache as \verb{<cacheId>_<filename>}, so files from
+different cached objects that share a file name do not overwrite each other.}
 
 \item{...}{Additional path arguments, passed to \code{absoluteBase()} and \code{modifyListPaths()}}
 }
