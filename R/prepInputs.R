@@ -1541,37 +1541,16 @@ appendChecksumsTable <- function(checkSumFilePath, filesToChecksum,
     if (isWindows()) {
       extractSystemCallPath <- Sys.which("7z.exe")
       if (extractSystemCallPath == "") {
-        messagePreProcess("prepInputs is looking for 'unrar' or '7z' in your system...", verbose = verbose)
-        extractSystemCallPath <- list.files("C:/Program Files",
-                                            pattern = "unrar.exe|7z.exe",
-                                            recursive = TRUE,
-                                            all.files = TRUE,
-                                            full.names = TRUE
-        )
-        ## length(), THEN the value: list.files() can return several matches
-        ## (a real Windows runner has both 7z.exe and unrar.exe under Program
-        ## Files), and `x == ""` on a length-2 vector makes `||` error with
-        ## "'length = 2' in coercion to 'logical(1)'" on R >= 4.3.
-        if (length(extractSystemCallPath) == 0 || !nzchar(extractSystemCallPath[1])) {
-          extractSystemCallPath <- list.files(dirname(Sys.getenv("SystemRoot")),
-                                              pattern = "unrar.exe|7z.exe",
-                                              recursive = TRUE,
-                                              all.files = TRUE,
-                                              full.names = TRUE
-          )
-          if (length(extractSystemCallPath) == 0 || !nzchar(extractSystemCallPath[1])) {
-            extractSystemCallPath <- NULL
-            messagePreProcess(.message$missingUnrar(withInstall = FALSE), verbose = verbose)
-          } else {
-            messagePreProcess("The extracting software was found in an unusual location: ",
-                              extractSystemCallPath, ".",
-                              "If you receive an error when extracting the archive, please install ",
-                              "'7zip' or 'unrar' in 'Program Files' directory.",
-                              verbose = verbose
-            )
-          }
+        ## Look only where the 7-Zip and WinRAR installers put them. This used to search all of
+        ## "C:/Program Files" and then the whole system drive recursively, which took minutes.
+        extractSystemCallPath <- .windowsArchiveBinaryCandidates()
+        extractSystemCallPath <- extractSystemCallPath[file.exists(extractSystemCallPath)]
+        if (length(extractSystemCallPath) == 0) {
+          extractSystemCallPath <- NULL
+          messagePreProcess(.message$missingUnrar(withInstall = FALSE), verbose = verbose)
+        } else {
+          extractSystemCallPath <- extractSystemCallPath[1]
         }
-        extractSystemCallPath <- extractSystemCallPath[1]
       }
     } else {
       messagePreProcess(.message$missingUnrar(), verbose = verbose)
@@ -1581,6 +1560,13 @@ appendChecksumsTable <- function(checkSumFilePath, filesToChecksum,
   if (is.null(extractSystemCallPath) || !nzchar(extractSystemCallPath)) extractSystemCallPath <- NULL
 
   return(extractSystemCallPath)
+}
+
+## The default install locations of 7-Zip and WinRAR, 7z first.
+.windowsArchiveBinaryCandidates <- function() {
+  roots <- unique(Sys.getenv(c("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")))
+  roots <- roots[nzchar(roots)]
+  c(file.path(roots, "7-Zip", "7z.exe"), file.path(roots, "WinRAR", "UnRAR.exe"))
 }
 
 #' Returns `unrar` path and creates a shortcut as `.systemArchivePath`.
