@@ -1,8 +1,8 @@
 ## Coverage for .archiveExtractBinary() (R/prepInputs.R), which locates a 7z or
 ## unrar binary for the archive formats base R cannot handle.
 ##
-## The Windows lookup -- Sys.which("7z.exe"), then a recursive search of
-## "C:/Program Files", then of the SystemRoot volume -- is unreachable on the
+## The Windows lookup -- Sys.which("7z.exe"), then the 7-Zip and WinRAR
+## folders under Program Files -- is unreachable on the
 ## CI/dev platforms where coverage is measured. isWindows() is mockable, which
 ## is what makes it testable at all; see the isWindows/isUnix helpers.
 ##
@@ -28,32 +28,40 @@ test_that(".archiveExtractBinary finds a system binary when one is installed", {
   if (!is.null(out)) expect_true(file.exists(out))
 })
 
-test_that(".archiveExtractBinary walks the Windows lookup without erroring", {
+test_that(".archiveExtractBinary looks in the Windows install folders only", {
   testInit()
 
   ## isWindows() selects the Windows lookup; Sys.which returning "" is what makes that lookup
-  ## necessary (the dev machine has 7z on PATH). list.files() is mocked too: on a real Windows
-  ## runner the lookup searches all of "C:/Program Files" and then the system drive, which took
-  ## about 5 minutes of the CI time limit.
-  lookup <- function(found) {
+  ## necessary (the dev machine has 7z on PATH). The install folders are a temporary
+  ## "Program Files". The lookup used to search all of "C:/Program Files" and then the whole
+  ## system drive, which took minutes.
+  progFiles <- file.path(tempdir2("archiveWin"), "Program Files")
+  withr::local_envvar(ProgramFiles = progFiles, "ProgramFiles(x86)" = NA, ProgramW6432 = NA)
+  lookup <- function() {
     testthat::with_mocked_bindings(
       testthat::with_mocked_bindings(
         suppressMessages(.archiveExtractBinary(verbose = 0)),
         Sys.which = function(names) stats::setNames(rep("", length(names)), names),
-        list.files = function(...) found,
         .package = "base"),
       isWindows = function() TRUE)
   }
 
-  ## The contract is a SINGLE usable path, or NULL -- never "" (callers use is.null(), and an
-  ## empty string reads as a valid path) and never a vector. A real Windows runner has both
-  ## 7z.exe and unrar.exe under Program Files, and two matches used to make
-  ## `x == "" || length(x) == 0` fail with "'length = 2' in coercion to 'logical(1)'".
-  two <- c("C:/Program Files/7-Zip/7z.exe", "C:/Program Files/WinRAR/unrar.exe")
-  expect_identical(lookup(two), two[1])
+  ## Nothing installed: NULL, never "" (callers use is.null(), and an empty string reads as a
+  ## valid path)
+  expect_null(lookup())
 
-  ## Nothing found in either place: NULL
-  expect_null(lookup(character()))
+  ## Only WinRAR: its UnRAR.exe
+  unrar <- file.path(progFiles, "WinRAR", "UnRAR.exe")
+  dir.create(dirname(unrar), recursive = TRUE)
+  file.create(unrar)
+  expect_identical(lookup(), unrar)
+
+  ## Both: a SINGLE path, 7z first. Two matches used to make `x == "" || length(x) == 0`
+  ## fail with "'length = 2' in coercion to 'logical(1)'".
+  sevenZ <- file.path(progFiles, "7-Zip", "7z.exe")
+  dir.create(dirname(sevenZ), recursive = TRUE)
+  file.create(sevenZ)
+  expect_identical(lookup(), sevenZ)
 })
 
 test_that(".archiveExtractBinary returns NULL on unix when no binary exists", {
@@ -81,14 +89,9 @@ test_that(".archiveExtractBinary never shells out to a package manager", {
   expect_false(grepl("\"apt\b", fnBody))
   expect_false(grepl("yum |dnf |brew ", fnBody))
 
-  ## and it must survive a PATH with none of the binaries on it. list.files() is mocked: on a
-  ## real Windows runner an empty PATH sends the lookup through all of "C:/Program Files" and
-  ## then the system drive, which took about 8 minutes of CI time.
+  ## and it must survive a PATH with none of the binaries on it
   withr::with_path(character(0), action = "replace", {
-    testthat::with_mocked_bindings(
-      expect_error(.archiveExtractBinary(verbose = 0), NA),
-      list.files = function(...) character(),
-      .package = "base")
+    expect_error(.archiveExtractBinary(verbose = 0), NA)
   })
 })
 

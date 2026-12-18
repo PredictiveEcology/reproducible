@@ -14,6 +14,8 @@
 
 ## Bug fixes
 
+* On Windows without `7z` or `unrar` on the PATH, extracting a `.rar` or `.7z` archive no longer searches all of "C:/Program Files" and then the whole system drive for them, which took minutes. It now looks only in the 7-Zip and WinRAR folders under Program Files.
+
 * A file downloaded with reproducible older than 3.1.0 is used again from the shared folder (`reproducible.destinationPathShared`, or `reproducible.inputPaths`), instead of being downloaded again. Its `.hash` sidecar has the old name, without the leading dot, which the url-scoped lookup did not look for; when the server was down, `preProcess()` failed.
 
 * `preProcess()` with a url no longer fails with "targetFile appears to be misspecified" when the shared folder (`reproducible.destinationPathShared`) is `destinationPath` itself and the archive is only in the url's folder inside it. The url's folder was put in the path twice (`<dest>/<key>/<key>/file.zip`). `test-destinationPathShared-sameFolder.R`.
