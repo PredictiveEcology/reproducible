@@ -2892,10 +2892,36 @@ dealWithArchive <- function(archive, url, targetFile, checkSums, alsoExtract, de
     }, character(1))
     if (all(is.na(others)) || any(others %in% url)) next
     others <- others[!is.na(others)]
+    if (isTRUE(getOption("reproducible.acceptUrlChange", FALSE)) &&
+        .acceptUrlChange(f, others, url, verbose)) next
     messagePreProcess(.message$sameNameOtherUrl(f, others, url), verbose = verbose)
     out <- c(out, names(others))
   }
   out
+}
+
+#' Accept a local file whose sidecar names another url (`reproducible.acceptUrlChange`)
+#'
+#' For a host that moved its files. If `f` still passes its CHECKSUMS.txt row, its sidecars for
+#' other urls (`others`, named by path) are replaced by one for `url`. That one records the url,
+#' the size and an md5 of the file on disk; the old etag and remote digest described the old
+#' server and are dropped. A file with no passing CHECKSUMS.txt row is not accepted.
+#' @return `TRUE` if accepted, else `FALSE`.
+#' @keywords internal
+#' @noRd
+.acceptUrlChange <- function(f, others, url, verbose) {
+  d <- dirname(f)
+  nm <- basename(f)
+  cs <- try(Checksums(path = d, write = FALSE, checksumFile = identifyCHECKSUMStxtFile(d),
+                      files = nm, verbose = -1), silent = TRUE)
+  if (is(cs, "try-error") || !NROW(cs) || !all(cs$result %in% "OK")) return(FALSE)
+  unlink(names(others))
+  makeRemoteHashFile(url, d, nm, .digest(f, algo = "md5", quickCheck = FALSE),
+                     algorithm = "md5", write = TRUE)
+  messagePreProcess("Local file ", f, " came from ", paste(unique(others), collapse = ", "),
+                    " and passes its checksums; accepted for ", url, " without downloading",
+                    verbose = verbose)
+  TRUE
 }
 
 #' Find any remote-hash sidecar files for a given basename across one or more

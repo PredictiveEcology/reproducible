@@ -112,3 +112,57 @@ test_that("N2: a file with no sidecar is used as before (#725)", {
   expect_false(any(grepl("Two urls share", msgs)))
   expect_identical(readLines(file.path(d, "data.csv")), "mine")
 })
+
+## reproducible.acceptUrlChange: a host moved its files; the local copy is kept, not downloaded again.
+## The new url is one that cannot be fetched, so any attempt to download it errors.
+test_that("N5: acceptUrlChange keeps a local file whose sidecar names another url", {
+  testInit("digest")
+  d <- file.path(tmpdir, "proj"); dir.create(d)
+  f <- file.path(d, "data.csv")
+  writeLines("release A", f)
+  oldUrl <- "https://old.example.invalid/pub/data.csv"
+  newUrl <- "https://new.example.invalid/pub/data.csv"
+  setup <- function() {
+    writeLines("release A", f)
+    unlink(list.files(d, pattern = "\\.hash$", all.files = TRUE, full.names = TRUE))
+    Checksums(path = d, write = TRUE, files = "data.csv", verbose = -1)
+    makeRemoteHashFile(oldUrl, d, "data.csv", "oldremotehash", algorithm = "md5", etag = '"oldetag"',
+                       write = TRUE)
+  }
+  sidecars <- function() list.files(d, pattern = "^\\.data\\.csv_.*\\.hash$", all.files = TRUE,
+                                    full.names = TRUE)
+  pp <- function()
+    preProcess(url = newUrl, targetFile = "data.csv", archive = NA, fun = NA,
+               destinationPath = d, verbose = 1)
+
+  ## option TRUE: accepted, no download, sidecar now names the new url
+  setup()
+  withr::local_options(reproducible.acceptUrlChange = TRUE)
+  msgs <- character()
+  withCallingHandlers(pp(), message = function(m) {
+    msgs <<- c(msgs, conditionMessage(m)); invokeRestart("muffleMessage") })
+  expect_true(any(grepl(oldUrl, msgs, fixed = TRUE) & grepl(newUrl, msgs, fixed = TRUE) &
+                    grepl("without downloading", msgs)))
+  expect_identical(readLines(f), "release A")
+  expect_identical(normPath(sidecars()), normPath(.remoteHashFilePath(newUrl, d, "data.csv")))
+  parsed <- .parseRemoteHashFile(sidecars())
+  expect_identical(parsed$url, newUrl)
+  expect_null(parsed$etag)
+  expect_false(identical(parsed$hash, "oldremotehash"))
+
+  ## option TRUE but the file no longer passes its checksums: as before, it is fetched (and fails here)
+  setup()
+  writeLines("tampered", f)
+  expect_error(suppressWarnings(pp()))
+
+  ## option TRUE but no CHECKSUMS.txt row for the file: nothing to verify against, so it is fetched
+  setup()
+  unlink(identifyCHECKSUMStxtFile(d))
+  expect_error(suppressWarnings(pp()))
+
+  ## option FALSE (default): as before, the file is fetched (and fails here)
+  setup()
+  options(reproducible.acceptUrlChange = FALSE)
+  expect_error(suppressWarnings(pp()))
+  expect_identical(readLines(f), "release A") # old file is kept when the new url fails (N3)
+})
