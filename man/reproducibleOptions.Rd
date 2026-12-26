@@ -222,6 +222,13 @@ the old name is still accepted but `reproducible.destinationPathSharedRecursive`
 }\if{html}{\out{</div>}}
 
 }
+\item{\code{acceptUrlChange}}{
+Default: \code{FALSE}. Used in \code{\link[=preProcess]{preProcess()}} and \code{\link[=prepInputs]{prepInputs()}}. A local file whose \code{.hash} sidecar
+names a different url is normally downloaded again (\code{purge = 7}). When \code{TRUE}, such a file is
+kept, without a download, if it still passes its \code{CHECKSUMS.txt} row; its sidecar is rewritten
+for the new url (url, size and an md5 of the file; the old server's etag and digest are
+dropped). Meant as a one-time switch for a host that moved its files.
+}
 \item{\code{inputPaths}}{
 \strong{Deprecated} — use \code{reproducible.destinationPathShared} instead.
 Retained for backwards compatibility; if set and \code{reproducible.destinationPathShared} is \code{NULL},

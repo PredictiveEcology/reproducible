@@ -215,6 +215,13 @@
 #'     **Note:** the previous name for this option was `reproducible.inputPathsRecursive`;
 #'     the old name is still accepted but `reproducible.destinationPathSharedRecursive` is preferred.
 #'   }
+#'   \item{`acceptUrlChange`}{
+#'     Default: `FALSE`. Used in [preProcess()] and [prepInputs()]. A local file whose `.hash` sidecar
+#'     names a different url is normally downloaded again (`purge = 7`). When `TRUE`, such a file is
+#'     kept, without a download, if it still passes its `CHECKSUMS.txt` row; its sidecar is rewritten
+#'     for the new url (url, size and an md5 of the file; the old server's etag and digest are
+#'     dropped). Meant as a one-time switch for a host that moved its files.
+#'   }
 #'   \item{`inputPaths`}{
 #'     **Deprecated** — use `reproducible.destinationPathShared` instead.
 #'     Retained for backwards compatibility; if set and `reproducible.destinationPathShared` is `NULL`,
@@ -675,6 +682,7 @@ reproducibleOptions <- function() {
     reproducible.gdalwarpThreads = 2L,
     reproducible.gdriveAuthRetries = 6L,
     reproducible.gdriveNoAuth = FALSE,
+    reproducible.acceptUrlChange = FALSE,
     reproducible.inputPath = file.path(tempdir(), "reproducible", "input"),
     reproducible.destinationPathShared = NULL,
     reproducible.destinationPathSharedRecursive = FALSE,

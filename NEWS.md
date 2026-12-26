@@ -2,6 +2,8 @@
 
 ## New features
 
+* New option `reproducible.acceptUrlChange` (default `FALSE`). When `TRUE`, a local file whose `.hash` sidecar names another url is kept, not downloaded again, if it passes its `CHECKSUMS.txt` row; the sidecar is rewritten for the new url. For a host that moved its files.
+
 * `withLockFile()` has an `exclusive` argument; `exclusive = FALSE` takes a shared lock, for code that only reads, as `acquireLockFile()` already allowed.
 
 * `reproducible.destinationPathShared` is now used for a `destinationPath` only if a hard link from
